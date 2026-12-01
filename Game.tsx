@@ -137,10 +137,20 @@ interface PickupRuntime {
   id: string;
   kind: 'cocoa';
   x: number;
+  y: number;
   z: number;
   cooldown: number;
+  rootRef: THREE.Group | null;
   groupRef: THREE.Group | null;
+  parachuteRef: THREE.Group | null;
+  ringRef: THREE.Mesh | null;
 }
+
+const DROP_START_Y = 18;
+const DROP_GROUND_Y = 0.85;
+const DROP_FALL_SPEED = (DROP_START_Y - DROP_GROUND_Y) / 8;
+const DROP_INTERVAL_SEC = 15;
+const DROP_SLOT_IDS = ['drop-0'] as const;
 
 interface FighterViewProps {
   fighterId: string;
@@ -516,15 +526,36 @@ function Scene({
     })),
   );
 
+  const pickRandomDropSpot = useCallback(() => {
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const angle = Math.random() * Math.PI * 2;
+      const radius = 2.5 + Math.random() * Math.max(4, arenaRadius - 5.5);
+      const x = Math.cos(angle) * radius;
+      const z = Math.sin(angle) * radius;
+      if (!hitsSnowFort(x, 0.8, z)) {
+        return {x, z};
+      }
+    }
+    return {x: 0, z: 0};
+  }, [arenaRadius]);
+
   const pickupsRef = useRef<PickupRuntime[]>(
-    PICKUP_DEFS.map((p) => ({
-      id: p.id,
-      kind: p.kind,
-      x: p.position[0],
-      z: p.position[2],
-      cooldown: 0,
-      groupRef: null,
-    })),
+    DROP_SLOT_IDS.map((id, idx) => {
+      const angle = (idx * Math.PI * 2) / 3 + 0.6;
+      const radius = 6 + idx * 3.5;
+      return {
+        id,
+        kind: 'cocoa',
+        x: Math.cos(angle) * radius,
+        y: DROP_START_Y,
+        z: Math.sin(angle) * radius,
+        cooldown: DROP_INTERVAL_SEC,
+        rootRef: null,
+        groupRef: null,
+        parachuteRef: null,
+        ringRef: null,
+      };
+    }),
   );
 
   const snowballInstRef = useRef<THREE.InstancedMesh>(null);
@@ -902,7 +933,7 @@ function Scene({
             const taker = fighters[ev.slotIndex];
             if (taker?.isPlayer) {
               gameAudio.playPowerupChime();
-              clk.bannerText = 'HOT COCOA BOOST!';
+              clk.bannerText = 'HEALTH GIFT BOOST!';
               clk.bannerTimer = 1.4;
             }
           } else if (ev.type === 'round_over') {
@@ -966,7 +997,12 @@ function Scene({
         clk.launchTimer = snap.launchTimer;
         for (const spk of snap.pickups) {
           const pk = pickupsRef.current.find((p) => p.id === spk.id);
-          if (pk) pk.cooldown = spk.cooldown;
+          if (pk) {
+            pk.x = spk.x;
+            pk.y = spk.y;
+            pk.z = spk.z;
+            pk.cooldown = spk.cooldown;
+          }
         }
         for (const sf of snap.fighters) {
           const f = fighters[sf.slotIndex];
@@ -1390,7 +1426,7 @@ function Scene({
           let bestPkDist = f.hp < 55 ? 24 : 16;
           for (let p = 0; p < pickupsRef.current.length; p++) {
             const pk = pickupsRef.current[p];
-            if (pk.cooldown > 0) continue;
+            if (pk.cooldown > 0 || pk.y > 2.2) continue;
             if (f.hp < 55 && pk.kind !== 'cocoa' && f.personality !== 'hunter') continue;
             const dp = Math.hypot(pk.x - f.pos.x, pk.z - f.pos.z);
             if (dp < bestPkDist) {
@@ -1489,35 +1525,86 @@ function Scene({
       setAnimStates(nextAnimState);
     }
 
-    // 5. Update Pickups
+    // 5. Update Parachute Hot Chocolate Gift Drops
     const pickupRadius = (touch.usingTouch || extraAssist) ? 1.95 : 1.55;
     for (let p = 0; p < pickupsRef.current.length; p++) {
       const pk = pickupsRef.current[p];
-      if (pk.cooldown > 0) {
-        pk.cooldown = Math.max(0, pk.cooldown - dt);
-        if (pk.groupRef) pk.groupRef.visible = pk.cooldown <= 0;
-        continue;
-      }
-      if (pk.groupRef) {
-        pk.groupRef.visible = true;
-        pk.groupRef.rotation.y += dt * 1.8;
-        pk.groupRef.position.y = 0.85 + Math.sin(elapsed * 3.2 + p) * 0.18;
+
+      if (!isOnline) {
+        if (pk.cooldown > 0) {
+          pk.cooldown = Math.max(0, pk.cooldown - dt);
+          if (pk.cooldown <= 0) {
+            const spot = pickRandomDropSpot();
+            pk.x = spot.x;
+            pk.z = spot.z;
+            pk.y = DROP_START_Y;
+          }
+        } else if (pk.y > DROP_GROUND_Y) {
+          pk.y = Math.max(DROP_GROUND_Y, pk.y - DROP_FALL_SPEED * dt);
+        }
       }
 
-      if (isOnline) continue;
+      const isActiveDrop = pk.cooldown <= 0;
+      if (pk.rootRef) {
+        pk.rootRef.visible = isActiveDrop;
+        if (isActiveDrop) {
+          pk.rootRef.position.set(pk.x, 0, pk.z);
+        }
+      }
+      if (!isActiveDrop) continue;
+
+      const isFalling = pk.y > DROP_GROUND_Y + 0.08;
+      if (pk.groupRef) {
+        pk.groupRef.visible = true;
+        const targetY = isFalling
+          ? pk.y
+          : DROP_GROUND_Y + Math.sin(elapsed * 2.4 + p) * 0.12;
+        if (Math.abs(pk.groupRef.position.y - targetY) > 6) {
+          pk.groupRef.position.y = targetY;
+        } else {
+          pk.groupRef.position.y = THREE.MathUtils.damp(
+            pk.groupRef.position.y,
+            targetY,
+            8,
+            dt,
+          );
+        }
+        pk.groupRef.rotation.y += dt * (isFalling ? 0.45 : 1.4);
+        const targetTilt = isFalling
+          ? Math.sin(elapsed * 1.5 + p * 1.7) * 0.12
+          : 0;
+        pk.groupRef.rotation.z = THREE.MathUtils.damp(
+          pk.groupRef.rotation.z,
+          targetTilt,
+          6,
+          dt,
+        );
+      }
+      if (pk.parachuteRef) {
+        pk.parachuteRef.visible = isFalling;
+      }
+      if (pk.ringRef) {
+        pk.ringRef.visible = true;
+        const pulse = 1 + Math.sin(elapsed * 5 + p) * 0.12;
+        pk.ringRef.scale.set(pulse, pulse, 1);
+      }
+
+      if (isOnline || pk.y > 1.8) continue;
 
       for (let i = 0; i < fighters.length; i++) {
         const f = fighters[i];
+        if (!f.active) continue;
         const d = Math.hypot(f.pos.x - pk.x, f.pos.z - pk.z);
         if (d <= pickupRadius) {
-          pk.cooldown = 14;
-          if (pk.groupRef) pk.groupRef.visible = false;
+          pk.cooldown = DROP_INTERVAL_SEC;
+          pk.y = DROP_START_Y;
+          if (pk.rootRef) pk.rootRef.visible = false;
           f.hp = Math.min(f.maxHp, f.hp + 50);
           f.speedTimer = 6.5;
           spawnParticles(pk.x, 1.0, pk.z, 14, 1, 4.5);
           if (f.isPlayer) {
             gameAudio.playPowerupChime();
-            clk.bannerText = 'HOT COCOA BOOST!';
+            clk.bannerText = 'HEALTH GIFT BOOST!';
             clk.bannerTimer = 1.8;
           }
           emitHudSnapshot();
@@ -1792,28 +1879,141 @@ function Scene({
         />
       ))}
 
-      {/* Arena Power-Up Pedestals */}
-      {PICKUP_DEFS.map((pk, idx) => (
-        <group key={pk.id} position={pk.position}>
-          <mesh position={[0, 0.05, 0]} receiveShadow>
-            <cylinderGeometry args={[0.9, 1.05, 0.1, 16]} />
-            <meshStandardMaterial color="#fb7185" roughness={0.4} />
+      {/* Random Sky Parachute Hot Chocolate Gift Drops */}
+      {DROP_SLOT_IDS.map((dropId, idx) => (
+        <group
+          key={dropId}
+          ref={(el) => {
+            if (pickupsRef.current[idx]) {
+              pickupsRef.current[idx].rootRef = el;
+            }
+          }}
+          visible={false}>
+          {/* Ground landing target ring */}
+          <mesh
+            ref={(el) => {
+              if (pickupsRef.current[idx]) {
+                pickupsRef.current[idx].ringRef = el;
+              }
+            }}
+            position={[0, 0.05, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[0.7, 1.0, 24]} />
+            <meshBasicMaterial
+              color="#f59e0b"
+              transparent
+              opacity={0.75}
+              depthWrite={false}
+            />
           </mesh>
+
+          {/* Falling / Landed Gift Box + Hot Chocolate + Parachute */}
           <group
             ref={(el) => {
               if (pickupsRef.current[idx]) {
                 pickupsRef.current[idx].groupRef = el;
               }
             }}
-            position={[0, 0.85, 0]}>
-            <mesh castShadow>
-              <cylinderGeometry args={[0.3, 0.25, 0.55, 12]} />
-              <meshStandardMaterial color="#e11d48" roughness={0.4} />
+            position={[0, DROP_START_Y, 0]}>
+            {/* Festive Gift Box */}
+            <mesh castShadow position={[0, 0, 0]}>
+              <boxGeometry args={[0.72, 0.56, 0.72]} />
+              <meshStandardMaterial color="#dc2626" roughness={0.38} />
             </mesh>
-            <mesh position={[0, 0.28, 0]}>
-              <cylinderGeometry args={[0.26, 0.26, 0.08, 12]} />
-              <meshStandardMaterial color="#78350f" roughness={0.8} />
+            {/* Gold Ribbons */}
+            <mesh position={[0, 0, 0]}>
+              <boxGeometry args={[0.76, 0.58, 0.14]} />
+              <meshStandardMaterial
+                color="#fbbf24"
+                emissive="#d97706"
+                emissiveIntensity={0.35}
+                roughness={0.3}
+              />
             </mesh>
+            <mesh position={[0, 0, 0]}>
+              <boxGeometry args={[0.14, 0.58, 0.76]} />
+              <meshStandardMaterial
+                color="#fbbf24"
+                emissive="#d97706"
+                emissiveIntensity={0.35}
+                roughness={0.3}
+              />
+            </mesh>
+            {/* Gold Ribbon Bow on top of Gift */}
+            <mesh castShadow position={[-0.12, 0.34, 0]} rotation={[0, 0, 0.45]}>
+              <torusGeometry args={[0.11, 0.035, 8, 12]} />
+              <meshStandardMaterial
+                color="#fbbf24"
+                emissive="#d97706"
+                emissiveIntensity={0.4}
+                roughness={0.3}
+              />
+            </mesh>
+            <mesh castShadow position={[0.12, 0.34, 0]} rotation={[0, 0, -0.45]}>
+              <torusGeometry args={[0.11, 0.035, 8, 12]} />
+              <meshStandardMaterial
+                color="#fbbf24"
+                emissive="#d97706"
+                emissiveIntensity={0.4}
+                roughness={0.3}
+              />
+            </mesh>
+            <mesh position={[0, 0.31, 0]}>
+              <sphereGeometry args={[0.06, 8, 8]} />
+              <meshStandardMaterial
+                color="#fde68a"
+                emissive="#f59e0b"
+                emissiveIntensity={0.5}
+                roughness={0.25}
+              />
+            </mesh>
+
+            {/* Parachute Canopy + 4 Cords (visible while descending) */}
+            <group
+              ref={(el) => {
+                if (pickupsRef.current[idx]) {
+                  pickupsRef.current[idx].parachuteRef = el;
+                }
+              }}
+              position={[0, 1.9, 0]}>
+              {/* Main Red Canopy Dome */}
+              <mesh castShadow position={[0, 0.2, 0]}>
+                <sphereGeometry
+                  args={[1.15, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.52]}
+                />
+                <meshStandardMaterial
+                  color="#ef4444"
+                  roughness={0.5}
+                  side={THREE.DoubleSide}
+                />
+              </mesh>
+              {/* White Accent Band on Canopy */}
+              <mesh position={[0, 0.22, 0]}>
+                <sphereGeometry
+                  args={[1.17, 16, 8, 0, Math.PI * 2, 0.32, 0.28]}
+                />
+                <meshStandardMaterial
+                  color="#fef3c7"
+                  roughness={0.5}
+                  side={THREE.DoubleSide}
+                />
+              </mesh>
+              {/* 4 Parachute Cords */}
+              {[
+                [-0.62, -0.62, 0.28, -0.28],
+                [0.62, -0.62, -0.28, -0.28],
+                [-0.62, 0.62, 0.28, 0.28],
+                [0.62, 0.62, -0.28, 0.28],
+              ].map(([cx, cz, rx, rz], cIdx) => (
+                <mesh
+                  key={cIdx}
+                  position={[cx * 0.72, -0.78, cz * 0.72]}
+                  rotation={[rz, 0, rx]}>
+                  <cylinderGeometry args={[0.015, 0.015, 1.95, 4]} />
+                  <meshStandardMaterial color="#e2e8f0" roughness={0.6} />
+                </mesh>
+              ))}
+            </group>
           </group>
         </group>
       ))}

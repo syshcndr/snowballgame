@@ -11,7 +11,7 @@ const SNOWBALL_GRAVITY = 9.5;
 const SNOWBALL_DAMAGE = 25;
 const KO_BONUS_POINTS = 25;
 const MAX_HEALTH = 100;
-const PICKUP_COOLDOWN = 14;
+const PICKUP_COOLDOWN = 15;
 const PICKUP_HEAL = 35;
 const PICKUP_SPEED_DURATION = 6;
 const SIM_TICK_MS = 33; // ~30 Hz simulation
@@ -66,11 +66,36 @@ const SNOW_FORTS = [
   {position: [13.5, 0, 0], size: [1.5, 1.75, 4.2], rotationY: 0},
 ];
 
-const PICKUP_DEFS = [
-  {id: 'pk-center', x: 0, z: 0},
-  {id: 'pk-n', x: 0, z: -17},
-  {id: 'pk-s', x: 0, z: 17},
-];
+const DROP_SLOT_COUNT = 1;
+const DROP_START_Y = 18;
+const DROP_GROUND_Y = 0.85;
+const DROP_FALL_SPEED = (DROP_START_Y - DROP_GROUND_Y) / 8;
+
+function pickRandomDropSpot() {
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const angle = Math.random() * Math.PI * 2;
+    const radius = 2.5 + Math.random() * (ARENA_RADIUS - 5.5);
+    const x = Math.cos(angle) * radius;
+    const z = Math.sin(angle) * radius;
+    if (!checkFortHit(x, 0.8, z)) {
+      return {x: Number(x.toFixed(2)), z: Number(z.toFixed(2))};
+    }
+  }
+  return {x: 0, z: 0};
+}
+
+function createInitialDrops() {
+  return Array.from({length: DROP_SLOT_COUNT}, (_, idx) => {
+    const spot = pickRandomDropSpot();
+    return {
+      id: `drop-${idx}`,
+      x: spot.x,
+      y: DROP_START_Y,
+      z: spot.z,
+      cooldown: PICKUP_COOLDOWN,
+    };
+  });
+}
 
 const rooms = new Map();
 let nextClientId = 1;
@@ -144,7 +169,7 @@ function createRoom(roomId, isPrivate) {
       createFighterSlot(i, !priv),
     ),
     snowballs: [],
-    pickups: PICKUP_DEFS.map((p) => ({...p, cooldown: 0})),
+    pickups: createInitialDrops(),
   };
   rooms.set(roomId, room);
   return room;
@@ -193,7 +218,7 @@ function startNextRound(room) {
   room.launchTimer = 1.6;
   room.timeLeft = MATCH_DURATION_SEC;
   room.snowballs.length = 0;
-  for (const pk of room.pickups) pk.cooldown = 0;
+  room.pickups = createInitialDrops();
   for (const f of room.fighters) {
     f.score = 0;
     f.hits = 0;
@@ -292,13 +317,13 @@ function stepBotAI(room, bot, dt) {
   let goalX = 0;
   let goalZ = 0;
 
-  // Seek pickup if low HP
+  // Seek landed parachute gift drop if low HP
   let soughtPickup = false;
   if (bot.hp < bot.maxHp * 0.6) {
     let bestPk = null;
     let pkDistSq = Infinity;
     for (const pk of room.pickups) {
-      if (pk.cooldown > 0) continue;
+      if (pk.cooldown > 0 || pk.y > 2.2) continue;
       const dSq = (pk.x - bot.x) ** 2 + (pk.z - bot.z) ** 2;
       if (dSq < pkDistSq) {
         pkDistSq = dSq;
@@ -418,17 +443,32 @@ function stepRoom(room, dt) {
     }
   }
 
-  // Update pickups
+  // Update random parachute Hot Chocolate gift drops
   for (const pk of room.pickups) {
     if (pk.cooldown > 0) {
       pk.cooldown = Math.max(0, pk.cooldown - dt);
+      if (pk.cooldown <= 0) {
+        const spot = pickRandomDropSpot();
+        pk.x = spot.x;
+        pk.z = spot.z;
+        pk.y = DROP_START_Y;
+      }
       continue;
     }
+
+    if (pk.y > DROP_GROUND_Y) {
+      pk.y = Math.max(DROP_GROUND_Y, pk.y - DROP_FALL_SPEED * dt);
+    }
+
+    // Collectible once it lands (or is right above the ground)
+    if (pk.y > 1.8) continue;
+
     for (const f of room.fighters) {
       if (!f.active) continue;
       const dSq = (f.x - pk.x) ** 2 + (f.z - pk.z) ** 2;
-      if (dSq <= 1.35 * 1.35) {
+      if (dSq <= 1.45 * 1.45) {
         pk.cooldown = PICKUP_COOLDOWN;
+        pk.y = DROP_START_Y;
         f.hp = Math.min(f.maxHp, f.hp + PICKUP_HEAL);
         f.speedTimer = PICKUP_SPEED_DURATION;
         broadcastRoom(room, {
@@ -830,6 +870,9 @@ setInterval(() => {
       fighters: serializeFighters(room),
       pickups: room.pickups.map((p) => ({
         id: p.id,
+        x: Number(p.x.toFixed(2)),
+        y: Number(p.y.toFixed(2)),
+        z: Number(p.z.toFixed(2)),
         cooldown: Number(p.cooldown.toFixed(1)),
       })),
     });

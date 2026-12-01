@@ -34,7 +34,7 @@ export interface NetSnapshot {
   roundState: 'playing' | 'over';
   humanCount: number;
   fighters: NetFighterState[];
-  pickups: Array<{id: string; cooldown: number}>;
+  pickups: Array<{id: string; x: number; y: number; z: number; cooldown: number}>;
 }
 
 export interface NetSnowballSpawn {

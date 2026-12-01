@@ -999,8 +999,8 @@ export default function App() {
               <div className="border-t border-slate-700 pt-2 text-slate-300">
                 <strong className="text-amber-300">Scoring &amp; Crown:</strong>{' '}
                 Eliminating a player earns +{getConfig('koBonusPoints')} pts
-                (no points for hits alone). Grab Hot Cocoa boosts for health
-                &amp; speed! Whoever finishes #1 at 0:00 wins!
+                (no points for hits alone). Grab parachute Gift Drops for a
+                health &amp; speed boost! Whoever finishes #1 at 0:00 wins!
               </div>
             </div>
 
