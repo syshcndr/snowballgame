@@ -296,8 +296,7 @@ export const CONFIG = {
 
   // --- Audio ---
   backgroundMusicUrl: {
-    value:
-      'https://storage.googleapis.com/assets-gen-playground/musiclibrary/frost_festival.mp3',
+    value: './music/bg_music.mp3',
     type: 'string',
     label: 'Background Music URL',
     group: 'Audio',
@@ -354,15 +353,8 @@ export const PRESETS = {};
 /** Background music tracks available for the game to use. */
 export const AVAILABLE_MUSIC_TRACKS: readonly MusicTrack[] = [
   {
-    name: 'frost_festival',
-    url: 'https://storage.googleapis.com/assets-gen-playground/musiclibrary/frost_festival.mp3',
-    description:
-      'Festive sleigh bells and celesta. Use this for winter, snow or holiday games.',
-  },
-  {
-    name: 'stadium_rush',
-    url: 'https://storage.googleapis.com/assets-gen-playground/musiclibrary/stadium_rush.mp3',
-    description:
-      'High-energy stadium anthem with stomp-claps, guitar and brass, 140 BPM. Use this for sports, competitive or score-attack games.',
+    name: 'snow_bowl_theme',
+    url: './music/bg_music.mp3',
+    description: 'Festive winter background music bundled with the game.',
   },
 ];
