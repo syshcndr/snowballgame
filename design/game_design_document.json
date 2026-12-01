@@ -1,0 +1,109 @@
+{
+  "title": "Snow Bowl Clash",
+  "language": [
+    "en"
+  ],
+  "hook": "Outscore rivals in Snow Bowl",
+  "game_overview": "Battle three AI rivals in a five-minute 3D Snow Bowl snowball arena. Climb the live leaderboard and finish first when time expires to claim victory.",
+  "artstyle": "3d-cartoon",
+  "genre": "shooting",
+  "winning_condition": "Finish in 1st place on the 4-competitor leaderboard with the highest score when the 5-minute (300s) Snow Bowl match timer ends.",
+  "losing_condition": "Finish in 2nd, 3rd, or 4th place on the leaderboard when the 5-minute match timer reaches zero.",
+  "player_mode": "single_player",
+  "supported_orientations": [
+    "landscape",
+    "portrait"
+  ],
+  "input_methods": [
+    "touch",
+    "mouse",
+    "keyboard"
+  ],
+  "score_options": {
+    "score_type": "points",
+    "score_order": "higher_is_better"
+  },
+  "low_end_device_support": false,
+  "mobile_playable": true,
+  "content_descriptors": [],
+  "controls": [
+    {
+      "input": "W / A / S / D or Arrow Keys / Touch: Left-thumb floating stick (analog)",
+      "action": "Move across the 3D Snow Bowl arena along X and Z axes."
+    },
+    {
+      "input": "Mouse / Left Click / Touch: Right-thumb Throw (tap)",
+      "action": "Aim and launch a fast snowball projectile toward rivals."
+    },
+    {
+      "input": "Spacebar / Touch: Right-thumb Jump (tap)",
+      "action": "Jump vertically (+Y) to dodge incoming snowballs or clear snow mounds."
+    },
+    {
+      "input": "Shift / Touch: Right-thumb Dash (tap)",
+      "action": "Trigger a quick snow-slide dash with brief cooldown."
+    }
+  ],
+  "sections": [
+    {
+      "title": "Touch Controls Plan",
+      "content": "Left thumb maps to an analog floating stick (XY for 3D arena movement, rendered as an HTML DOM sibling outside the canvas). Right thumb maps to momentary Throw, Jump, and Dash tap buttons while right-side drag optionally adjusts camera yaw; keyboard controls stay active on every device.",
+      "summary": "Left-thumb floating analog stick and right-thumb momentary action taps."
+    },
+    {
+      "title": "Design Pillars",
+      "content": "1. Live Leadership Rivalry: Four competitors fight simultaneously for the #1 crown across a full 5-minute match. 2. Snappy Projectile Combat: Arced snowball physics, cover snowbanks, and Hot Cocoa speed/heal pickups. 3. Joyful Winter Stadium Feel: Bright alpine stadium lighting, snow spray particles, and readable team colors.",
+      "summary": "Fast-paced 4-way snowball mayhem, live leadership tension, and crisp winter stadium readability."
+    },
+    {
+      "title": "Core Loop",
+      "content": "Choose optional 2 to 4 total competitors (default 4) and enter the 5-minute Snow Bowl match. Move behind snow forts, jump over incoming throws, throw snowballs to score hits (+10 pts) and knockdowns (+25 pts), collect Hot Cocoa boosts, and check the live leaderboard. Whoever holds the highest score at 00:00 wins.",
+      "summary": "Move, take cover, throw snowballs, score knockdowns, and defend #1 on the leaderboard for 5 minutes."
+    },
+    {
+      "title": "Core Mechanics",
+      "content": "1. Snowball Combat: Tap Throw/Click to hurl fast arced snowballs with subtle lead-aim assistance; hits deal damage and award points, and knocking out a rival grants bonus points and brief respawn shield. 2. Snow Bowl Leadership: Real-time 4-player scoreboard ranks all competitors live and marks the #1 leader with a glowing golden crown above their head. 3. Arena Pickups: Hot Cocoa flasks spawn around the bowl to restore health and grant a temporary speed boost.",
+      "summary": "Snowball throwing, 4-competitor scoring, Hot Cocoa pickups, and respawn protection."
+    },
+    {
+      "title": "3D Camera & Movement Alignment",
+      "content": "3D Coordinate System: Three.js right-handed space (+Y Up, +X Right, -Z Forward). Camera Perspective: Dynamic third-person follow camera positioned behind and above the player, widening slightly on portrait screens. Asset Orientation: All HumanoidCharacter fighters and snow cannons face -Z natively and rotate smoothly toward movement or aim vector. Movement Physics: Rapier 3D rigid bodies with arena collider walls, snowbank cover colliders, and +Y jump impulse.",
+      "summary": "Third-person follow camera aligned with Three.js -Z forward coordinates and Rapier physics."
+    },
+    {
+      "title": "3D Scene & Environment Structure",
+      "content": "3D Scene Separation: Crisp daylight alpine stadium theme with cool glacial-blue snow bowl terrain, procedural pine trees planted cleanly on the outer slopes, stadium floodlight towers, and alternating cartoonish faceted ice walls and small snow mountains ringing the boundary and serving as interior cover. High-contrast lighting ensures clear visibility. Hazard & Target Affordance: Each competitor has a distinct winter parka color, live overhead HP bar, and floating rank tag; the #1 leader wears a glowing gold crown. HUD Integration: Top bar shows match timer, HP readout, and live 4-player leaderboard strip.",
+      "summary": "Alpine winter stadium bowl ringed by cartoonish ice walls, small snow mountains, and pine trees."
+    },
+    {
+      "title": "Characters & Enemies",
+      "content": "Chibi-proportioned winter fighters (~2 heads tall) featuring oversized heads, shiny expressive eyes, rosy cheeks, knitted pom-pom beanies, cozy scarves, puffy parkas, and stubby mitten limbs. Player (Cobalt Blue Parka) battles up to 3 AI rivals: Blaze (Crimson Red, aggressive rusher), Frosty (Emerald Green, flanker & cover shooter), and Sunny (Amber Gold, power-up hunter).",
+      "summary": "Chibi-styled player fighter plus up to 3 cute AI snowball rivals with unique colors and behaviors."
+    },
+    {
+      "title": "Fairness Tools",
+      "content": "2-second shimmer shield after respawn, clear ground shadow circles beneath airborne snowballs, a golden crown marker above the current #1 leader so all fighters know who to target, and a live compact leaderboard.",
+      "summary": "Respawn invulnerability, leader crown marker, and hit-direction indicators."
+    },
+    {
+      "title": "Juice & Game Feel",
+      "content": "Anticipation Juice: Character throw animation swing and slight dash FOV pulse. State Change Juice: Golden aura glow for the #1 leader and trailing snow puffs while sprinting/dashing. Impact Juice: Snowball burst particles on impact, light camera punch on hits/knockdowns, and layered pop/chime SFX.",
+      "summary": "Squash-and-stretch throws, snow burst particles, camera shake, and crisp winter audio."
+    },
+    {
+      "title": "Social Mechanics & Audience",
+      "content": "Designed for players who enjoy fast arena brawls and score-chasing rivalries. Optional 2, 3, or 4 competitor count lets players tune arena intensity while aiming for top leaderboard score.",
+      "summary": "Accessible arcade arena fun for casual and competitive single-player fans."
+    },
+    {
+      "title": "Accessibility",
+      "content": "High-contrast competitor colors with name/rank badges, generous snowball hitboxes, optional aim-assist toggle in menu, and full keyboard, mouse, and two-thumb touch support.",
+      "summary": "Distinct colors, clear rank labels, optional match-length / bot-count flexibility, and responsive touch/keyboard input."
+    },
+    {
+      "title": "Structural Integrity",
+      "content": "Start Overlay (with 4-Player default & optional 2/3/4 competitor selector) -> 5-Minute Snow Bowl Match with live leaderboard -> Pause/How-to-Play/Audio Menu -> Final Podium & Score Summary with instant Play Again.",
+      "summary": "Start menu with competitor count option, 5-minute HUD, pause/audio controls, and final podium results."
+    }
+  ]
+}

@@ -1,0 +1,2117 @@
+import {Html} from '@react-three/drei';
+import {Canvas, useFrame, useThree} from '@react-three/fiber';
+import {Bloom, EffectComposer} from '@react-three/postprocessing';
+import {
+  CapsuleCollider,
+  Physics,
+  type RapierRigidBody,
+  RigidBody,
+} from '@react-three/rapier';
+import type {MutableRefObject} from 'react';
+import React, {
+  Component,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import * as THREE from 'three';
+import {HumanoidCharacter} from './components/HumanoidCharacter';
+import {getConfig, THEME} from './constants';
+import {InputSnapshot, useInput} from './input';
+import {PICKUP_DEFS, SNOW_FORTS, SnowBowlEnvironment} from './SnowBowlEnvironment';
+import {shapeStick, type TouchState} from './TouchControls';
+import type {CompetitorStanding, MatchHudSnapshot} from './types';
+import {gameAudio, isBodyAlive, toVec3} from './utils';
+import {GameState} from './utils/helper';
+import type {MultiplayerClient} from './utils/multiplayerClient';
+
+const MAX_SNOWBALLS = 48;
+const MAX_PARTICLES = 160;
+const PLAYER_EYE_HEIGHT = 1.05;
+const CAMERA_POS_DAMP = 5.2;
+const CAMERA_LOOK_DAMP = 7.5;
+const MOVE_ACCEL_DAMP = 11;
+const JOYSTICK_DEADZONE = 0.05;
+const MOVE_EPSILON_SQ = 1e-4;
+const PLAYER_TURN_RATE = 8.5;
+
+// Pre-allocated GC-free scratch objects
+const _moveDir = new THREE.Vector3();
+const _camDesired = new THREE.Vector3();
+const _camLookAt = new THREE.Vector3();
+const _camCurrentLook = new THREE.Vector3(0, 1.05, 15.5);
+const _aimDir = new THREE.Vector3();
+const _rayOrigin = new THREE.Vector3();
+const _rayDir = new THREE.Vector3();
+const _raycaster = new THREE.Raycaster();
+const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -1.0);
+const _planeHit = new THREE.Vector3();
+const _pointerNdc = new THREE.Vector2();
+const _instDummy = new THREE.Object3D();
+const _shadowDummy = new THREE.Object3D();
+const _partDummy = new THREE.Object3D();
+const _snowColor = new THREE.Color('#ffffff');
+const _partWhite = new THREE.Color('#f8fafc');
+const _partIce = new THREE.Color('#7dd3fc');
+
+const SPAWN_CORNERS: ReadonlyArray<[number, number, number]> = [
+  [0, 0, 15.5],
+  [0, 0, -15.5],
+  [-15.5, 0, 0],
+  [15.5, 0, 0],
+];
+
+interface FighterRuntime {
+  id: string;
+  name: string;
+  isPlayer: boolean;
+  active: boolean;
+  color: string;
+  pantsColor: string;
+  skinColor: string;
+  personality: 'player' | 'rusher' | 'strafer' | 'hunter';
+  pos: THREE.Vector3;
+  velX: number;
+  velZ: number;
+  rotY: number;
+  hp: number;
+  maxHp: number;
+  score: number;
+  hits: number;
+  knockdowns: number;
+  isLeader: boolean;
+  rank: number;
+  throwCooldown: number;
+  dashTimer: number;
+  dashCooldown: number;
+  dashDirX: number;
+  dashDirZ: number;
+  jumpCooldown: number;
+  shieldTimer: number;
+  speedTimer: number;
+  actionTimer: number;
+  grounded: boolean;
+  strafeSign: number;
+  aiThinkTimer: number;
+  spawnIndex: number;
+  bodyRef: RapierRigidBody | null;
+  groupRef: THREE.Group | null;
+  crownRef: THREE.Group | null;
+  shieldMeshRef: THREE.Mesh | null;
+  hpBarEl: HTMLDivElement | null;
+  rankEl: HTMLSpanElement | null;
+  nameEl: HTMLSpanElement | null;
+  labelWrapEl: HTMLDivElement | null;
+}
+
+interface SnowballSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  ownerId: string;
+  life: number;
+}
+
+interface ParticleSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  scale: number;
+  colorType: 0 | 1;
+}
+
+interface PickupRuntime {
+  id: string;
+  kind: 'cocoa';
+  x: number;
+  z: number;
+  cooldown: number;
+  groupRef: THREE.Group | null;
+}
+
+interface FighterViewProps {
+  fighterId: string;
+  name: string;
+  isPlayer: boolean;
+  color: string;
+  pantsColor: string;
+  skinColor: string;
+  initialPos: [number, number, number];
+  animState: 'idle' | 'walk' | 'run' | 'action';
+  showLabels: boolean;
+  onMountRefs: (
+    id: string,
+    body: RapierRigidBody | null,
+    group: THREE.Group | null,
+    crown: THREE.Group | null,
+    shield: THREE.Mesh | null,
+  ) => void;
+  onMountHpBar: (id: string, hpBar: HTMLDivElement | null) => void;
+  onMountRankEl: (id: string, rankEl: HTMLSpanElement | null) => void;
+  onMountNameEl: (id: string, nameEl: HTMLSpanElement | null) => void;
+  onMountLabelWrapEl: (id: string, wrapEl: HTMLDivElement | null) => void;
+}
+
+const FighterRigView = React.memo(function FighterRigView({
+  fighterId,
+  name,
+  isPlayer,
+  color,
+  pantsColor,
+  skinColor,
+  initialPos,
+  animState,
+  showLabels,
+  onMountRefs,
+  onMountHpBar,
+  onMountRankEl,
+  onMountNameEl,
+  onMountLabelWrapEl,
+}: FighterViewProps) {
+  const bodyRef = useRef<RapierRigidBody>(null);
+  const groupRef = useRef<THREE.Group>(null);
+  const crownRef = useRef<THREE.Group>(null);
+  const shieldRef = useRef<THREE.Mesh>(null);
+
+  useEffect(() => {
+    onMountRefs(
+      fighterId,
+      bodyRef.current,
+      groupRef.current,
+      crownRef.current,
+      shieldRef.current,
+    );
+  }, [fighterId, onMountRefs]);
+
+  const setHpBarEl = useCallback(
+    (el: HTMLDivElement | null) => {
+      onMountHpBar(fighterId, el);
+    },
+    [fighterId, onMountHpBar],
+  );
+
+  const setRankEl = useCallback(
+    (el: HTMLSpanElement | null) => {
+      onMountRankEl(fighterId, el);
+    },
+    [fighterId, onMountRankEl],
+  );
+
+  const setNameEl = useCallback(
+    (el: HTMLSpanElement | null) => {
+      onMountNameEl(fighterId, el);
+    },
+    [fighterId, onMountNameEl],
+  );
+
+  const setLabelWrapEl = useCallback(
+    (el: HTMLDivElement | null) => {
+      onMountLabelWrapEl(fighterId, el);
+    },
+    [fighterId, onMountLabelWrapEl],
+  );
+
+  return (
+    <RigidBody
+      ref={bodyRef}
+      colliders={false}
+      mass={1}
+      type="dynamic"
+      position={initialPos}
+      linearDamping={0}
+      lockRotations>
+      <CapsuleCollider args={[0.36, 0.42]} position={[0, 0.78, 0]} friction={0} />
+      <group ref={groupRef}>
+        <HumanoidCharacter
+          state={animState}
+          skinColor={skinColor}
+          clothesColor={color}
+          pantsColor={pantsColor}
+        />
+
+        {/* Glowing #1 Leadership Crown */}
+        <group ref={crownRef} position={[0, 1.98, 0]} visible={false}>
+          <mesh castShadow>
+            <cylinderGeometry args={[0.24, 0.17, 0.18, 6]} />
+            <meshStandardMaterial
+              color="#fbbf24"
+              emissive="#f59e0b"
+              emissiveIntensity={0.85}
+              metalness={0.6}
+              roughness={0.2}
+            />
+          </mesh>
+          <mesh position={[0, 0.15, 0]}>
+            <octahedronGeometry args={[0.1, 0]} />
+            <meshStandardMaterial
+              color="#fef08a"
+              emissive="#fbbf24"
+              emissiveIntensity={1.2}
+            />
+          </mesh>
+        </group>
+
+        {/* Respawn Invulnerability Shimmer Bubble */}
+        <mesh ref={shieldRef} position={[0, 0.88, 0]} visible={false}>
+          <sphereGeometry args={[0.92, 16, 12]} />
+          <meshStandardMaterial
+            color="#38bdf8"
+            transparent
+            opacity={0.28}
+            roughness={0.15}
+            depthWrite={false}
+          />
+        </mesh>
+
+        {/* World-Space Name + Rank + HP Bar (strictly hidden on menus/overlays) */}
+        {showLabels && (
+          <Html position={[0, 2.32, 0]} center zIndexRange={[10, 0]} distanceFactor={14}>
+            <div
+              ref={setLabelWrapEl}
+              className="pointer-events-none select-none flex flex-col items-center gap-0.5 whitespace-nowrap">
+              <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-900/80 border border-white/25 text-[10px] font-bold text-white shadow">
+                <span ref={setRankEl} className="text-amber-300">
+                  #1
+                </span>
+                <span ref={setNameEl}>{isPlayer ? 'YOU' : name}</span>
+              </div>
+              <div className="w-14 h-2 rounded-full bg-slate-950/90 overflow-hidden border border-white/30">
+                <div
+                  ref={setHpBarEl}
+                  className="h-full transition-all duration-100"
+                  style={{width: '100%', backgroundColor: isPlayer ? '#38bdf8' : color}}
+                />
+              </div>
+            </div>
+          </Html>
+        )}
+      </group>
+    </RigidBody>
+  );
+});
+
+/** Check if a snowball hits any Snow Fort cover box. */
+function hitsSnowFort(x: number, y: number, z: number): boolean {
+  for (let i = 0; i < SNOW_FORTS.length; i++) {
+    const f = SNOW_FORTS[i];
+    if (y > f.size[1] + 0.18 || y < 0) continue;
+    const dx = x - f.position[0];
+    const dz = z - f.position[2];
+    const cos = Math.cos(-f.rotationY);
+    const sin = Math.sin(-f.rotationY);
+    const lx = dx * cos - dz * sin;
+    const lz = dx * sin + dz * cos;
+    if (
+      Math.abs(lx) <= f.size[0] * 0.5 + 0.18 &&
+      Math.abs(lz) <= f.size[2] * 0.5 + 0.18
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface SceneProps {
+  gameState: GameState;
+  setGameState: React.Dispatch<React.SetStateAction<GameState>>;
+  inputRef: MutableRefObject<InputSnapshot>;
+  touchRef: MutableRefObject<TouchState>;
+  gameStateRef: MutableRefObject<GameState>;
+  competitorCount: number;
+  isGameMenuOpen: boolean;
+  isHowToPlayOpen: boolean;
+  assistOn: boolean;
+  onHudUpdate: (hud: MatchHudSnapshot) => void;
+  multiplayerClient?: MultiplayerClient | null;
+  localSlotIndex?: number;
+  playerDisplayName?: string;
+}
+
+const ONLINE_SLOT_PALETTE = [
+  {name: 'Yeti', color: '#2563eb', pantsColor: '#1e3a8a', skinColor: '#fcd5b5'},
+  {name: 'Blaze', color: '#dc2626', pantsColor: '#7f1d1d', skinColor: '#f8d0b0'},
+  {name: 'Frosty', color: '#16a34a', pantsColor: '#14532d', skinColor: '#f5c7a3'},
+  {name: 'Sunny', color: '#ea580c', pantsColor: '#7c2d12', skinColor: '#e8b48c'},
+] as const;
+
+function Scene({
+  gameState,
+  setGameState,
+  inputRef,
+  touchRef,
+  gameStateRef,
+  competitorCount,
+  isGameMenuOpen,
+  isHowToPlayOpen,
+  assistOn,
+  onHudUpdate,
+  multiplayerClient,
+  localSlotIndex = 0,
+  playerDisplayName = 'You',
+}: SceneProps) {
+  const {camera, size} = useThree();
+  const isOnline = Boolean(multiplayerClient);
+  const isPaused = isOnline
+    ? gameState.status !== 'PLAYING'
+    : gameState.status !== 'PLAYING' || isGameMenuOpen || isHowToPlayOpen;
+  const isInputBlocked = isGameMenuOpen || isHowToPlayOpen;
+
+  const assistOnRef = useRef(assistOn);
+  assistOnRef.current = assistOn;
+
+  const arenaRadius = getConfig('arenaRadius');
+  const maxHealth = getConfig('maxHealth');
+  const matchDuration = getConfig('matchDurationSec');
+
+  // Discrete animation state per competitor (only flips when idle/walk/run/action changes)
+  const [animStates, setAnimStates] = useState<
+    Record<string, 'idle' | 'walk' | 'run' | 'action'>
+  >({});
+
+  // Build competitor specs for the active match count (2, 3, or 4)
+  const fighterConfigs = useMemo(() => {
+    if (isOnline) {
+      return ONLINE_SLOT_PALETTE.map((pal, idx) => ({
+        id: `slot-${idx}`,
+        name: idx === localSlotIndex ? playerDisplayName || 'You' : pal.name,
+        isPlayer: idx === localSlotIndex,
+        color: pal.color,
+        pantsColor: pal.pantsColor,
+        skinColor: pal.skinColor,
+        personality: (idx === localSlotIndex ? 'player' : 'rusher') as
+          | 'player'
+          | 'rusher'
+          | 'strafer'
+          | 'hunter',
+        spawnIndex: idx,
+      }));
+    }
+    const list: Array<{
+      id: string;
+      name: string;
+      isPlayer: boolean;
+      color: string;
+      pantsColor: string;
+      skinColor: string;
+      personality: 'player' | 'rusher' | 'strafer' | 'hunter';
+      spawnIndex: number;
+    }> = [
+      {
+        id: 'player',
+        name: 'You',
+        isPlayer: true,
+        color: THEME.playerColor,
+        pantsColor: THEME.playerPants,
+        skinColor: '#fcd5b5',
+        personality: 'player',
+        spawnIndex: 0,
+      },
+    ];
+    const botsToAdd = Math.max(1, Math.min(3, competitorCount - 1));
+    const personalities: Array<'rusher' | 'strafer' | 'hunter'> = [
+      'rusher',
+      'strafer',
+      'hunter',
+    ];
+    for (let i = 0; i < botsToAdd; i++) {
+      const b = THEME.botColors[i];
+      list.push({
+        id: b.id,
+        name: b.name,
+        isPlayer: false,
+        color: b.color,
+        pantsColor: b.pants,
+        skinColor: b.skin,
+        personality: personalities[i],
+        spawnIndex: i + 1,
+      });
+    }
+    return list;
+  }, [competitorCount, isOnline, localSlotIndex, playerDisplayName]);
+
+  // Mutable simulation state (never stored in React state!)
+  const fightersRef = useRef<FighterRuntime[]>([]);
+  if (fightersRef.current.length !== fighterConfigs.length) {
+    fightersRef.current = fighterConfigs.map((cfg) => {
+      const sp = SPAWN_CORNERS[cfg.spawnIndex];
+      return {
+        ...cfg,
+        active:
+          !isOnline || cfg.isPlayer || !multiplayerClient?.session?.isPrivate,
+        pos: new THREE.Vector3(sp[0], sp[1], sp[2]),
+        velX: 0,
+        velZ: 0,
+        rotY: Math.atan2(-sp[0], -sp[2]) + Math.PI,
+        hp: maxHealth,
+        maxHp: maxHealth,
+        score: 0,
+        hits: 0,
+        knockdowns: 0,
+        isLeader: cfg.isPlayer,
+        rank: cfg.spawnIndex + 1,
+        throwCooldown: 0,
+        dashTimer: 0,
+        dashCooldown: 0,
+        dashDirX: 0,
+        dashDirZ: -1,
+        jumpCooldown: 0,
+        shieldTimer: 0,
+        speedTimer: 0,
+        actionTimer: 0,
+        grounded: true,
+        strafeSign: cfg.spawnIndex % 2 === 0 ? 1 : -1,
+        aiThinkTimer: 0.25 * cfg.spawnIndex,
+        bodyRef: null,
+        groupRef: null,
+        crownRef: null,
+        shieldMeshRef: null,
+        hpBarEl: null,
+        rankEl: null,
+        nameEl: null,
+        labelWrapEl: null,
+      };
+    });
+  }
+
+  // Snowball pool + shadow pool + particle pool
+  const snowballsRef = useRef<SnowballSlot[]>(
+    Array.from({length: MAX_SNOWBALLS}, () => ({
+      active: false,
+      x: 0,
+      y: 0,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      ownerId: '',
+      life: 0,
+    })),
+  );
+  const particlesRef = useRef<ParticleSlot[]>(
+    Array.from({length: MAX_PARTICLES}, () => ({
+      active: false,
+      x: 0,
+      y: 0,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      life: 0,
+      maxLife: 0.4,
+      scale: 0.1,
+      colorType: 0,
+    })),
+  );
+
+  const pickupsRef = useRef<PickupRuntime[]>(
+    PICKUP_DEFS.map((p) => ({
+      id: p.id,
+      kind: p.kind,
+      x: p.position[0],
+      z: p.position[2],
+      cooldown: 0,
+      groupRef: null,
+    })),
+  );
+
+  const snowballInstRef = useRef<THREE.InstancedMesh>(null);
+  const shadowInstRef = useRef<THREE.InstancedMesh>(null);
+  const particleInstRef = useRef<THREE.InstancedMesh>(null);
+
+  const matchClockRef = useRef({
+    timeLeft: matchDuration,
+    launchTimer: 1.6,
+    bannerText: '3',
+    bannerTimer: 0,
+    leaderId: 'player',
+    hudSyncAccum: 0,
+    shakeTimer: 0,
+    shakeMag: 0,
+    finished: false,
+    prevJumpKey: false,
+    prevDashKey: false,
+    prevTap: false,
+    prevThrowKey: false,
+    lastPlayerScore: 0,
+  });
+
+  const syncFighterDom = useCallback((f: FighterRuntime) => {
+    const ratio = Math.max(0, Math.min(1, f.hp / Math.max(1, f.maxHp)));
+    if (f.hpBarEl) {
+      f.hpBarEl.style.width = `${ratio * 100}%`;
+      if (f.isPlayer) {
+        f.hpBarEl.style.backgroundColor =
+          ratio <= 0.3 ? '#ef4444' : ratio <= 0.6 ? '#f59e0b' : '#38bdf8';
+      }
+    }
+    if (f.rankEl) {
+      f.rankEl.textContent = `#${f.rank}`;
+    }
+    if (f.nameEl) {
+      f.nameEl.textContent = f.isPlayer ? 'YOU' : f.name;
+    }
+    if (f.labelWrapEl) {
+      f.labelWrapEl.style.display = f.active ? 'flex' : 'none';
+    }
+  }, []);
+
+  const handleMountFighterRefs = useCallback(
+    (
+      id: string,
+      body: RapierRigidBody | null,
+      group: THREE.Group | null,
+      crown: THREE.Group | null,
+      shield: THREE.Mesh | null,
+    ) => {
+      const f = fightersRef.current.find((item) => item.id === id);
+      if (f) {
+        f.bodyRef = body;
+        f.groupRef = group;
+        f.crownRef = crown;
+        f.shieldMeshRef = shield;
+      }
+    },
+    [],
+  );
+
+  const handleMountHpBar = useCallback(
+    (id: string, hpBar: HTMLDivElement | null) => {
+      const f = fightersRef.current.find((item) => item.id === id);
+      if (f) {
+        f.hpBarEl = hpBar;
+        if (hpBar) syncFighterDom(f);
+      }
+    },
+    [syncFighterDom],
+  );
+
+  const handleMountRankEl = useCallback(
+    (id: string, rankEl: HTMLSpanElement | null) => {
+      const f = fightersRef.current.find((item) => item.id === id);
+      if (f) {
+        f.rankEl = rankEl;
+        if (rankEl) syncFighterDom(f);
+      }
+    },
+    [syncFighterDom],
+  );
+
+  const handleMountNameEl = useCallback(
+    (id: string, nameEl: HTMLSpanElement | null) => {
+      const f = fightersRef.current.find((item) => item.id === id);
+      if (f) {
+        f.nameEl = nameEl;
+        if (nameEl) syncFighterDom(f);
+      }
+    },
+    [syncFighterDom],
+  );
+
+  const handleMountLabelWrapEl = useCallback(
+    (id: string, labelWrapEl: HTMLDivElement | null) => {
+      const f = fightersRef.current.find((item) => item.id === id);
+      if (f) {
+        f.labelWrapEl = labelWrapEl;
+        if (labelWrapEl) syncFighterDom(f);
+      }
+    },
+    [syncFighterDom],
+  );
+
+  const emitHudSnapshot = useCallback(
+    (forceBanner?: string | null) => {
+      const fighters = fightersRef.current;
+      const activeFighters = fighters.filter((f) => f.active);
+      const sorted = [...activeFighters].sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (b.knockdowns !== a.knockdowns) return b.knockdowns - a.knockdowns;
+        return a.isPlayer ? -1 : b.isPlayer ? 1 : 0;
+      });
+      fighters.forEach((f) => {
+        if (!f.active) f.isLeader = false;
+      });
+      sorted.forEach((f, idx) => {
+        f.rank = idx + 1;
+        f.isLeader = idx === 0;
+        if (f.rankEl) {
+          f.rankEl.textContent = `#${f.rank}`;
+        }
+      });
+      const leader = sorted[0];
+      const clk = matchClockRef.current;
+      if (leader && leader.id !== clk.leaderId) {
+        if (leader.isPlayer && clk.launchTimer <= 0) {
+          gameAudio.playLevelUpStinger();
+          clk.bannerText = 'YOU TOOK THE LEAD!';
+          clk.bannerTimer = 2.0;
+        }
+        clk.leaderId = leader.id;
+      }
+
+      const player = fighters.find((f) => f.isPlayer) ?? fighters[0];
+      const standings: CompetitorStanding[] = sorted.map((f) => ({
+        id: f.id,
+        name: f.isPlayer ? (isOnline ? playerDisplayName || 'You' : 'You') : f.name,
+        isPlayer: f.isPlayer,
+        color: f.color,
+        pantsColor: f.pantsColor,
+        score: f.score,
+        hits: f.hits,
+        knockdowns: f.knockdowns,
+        hp: Math.max(0, Math.round(f.hp)),
+        maxHp: f.maxHp,
+        isLeader: f.isLeader,
+        rank: f.rank,
+        hasSpeed: f.speedTimer > 0,
+      }));
+
+      onHudUpdate({
+        timeLeft: Math.max(0, clk.timeLeft),
+        standings,
+        playerHp: Math.max(0, Math.round(player?.hp ?? 100)),
+        playerMaxHp: player?.maxHp ?? 100,
+        playerSpeedLeft: player?.speedTimer ?? 0,
+        dashReadyRatio: player
+          ? 1 - Math.min(1, Math.max(0, player.dashCooldown / 1.8))
+          : 1,
+        leaderId: leader?.id ?? 'player',
+        bannerText:
+          forceBanner !== undefined
+            ? forceBanner
+            : clk.launchTimer > 0
+              ? clk.bannerText
+              : clk.bannerTimer > 0
+                ? clk.bannerText
+                : isOnline &&
+                    multiplayerClient?.session?.isPrivate &&
+                    activeFighters.length < 2
+                  ? 'WAITING FOR FRIENDS — SHARE INVITE LINK'
+                  : null,
+      });
+    },
+    [onHudUpdate],
+  );
+
+  // Camera yaw oriented from the player's spawn corner toward the arena center
+  const spawnCorner = SPAWN_CORNERS[isOnline ? localSlotIndex : 0] ?? SPAWN_CORNERS[0];
+  const camYaw = Math.atan2(spawnCorner[0], spawnCorner[2]);
+  const camCos = Math.cos(camYaw);
+  const camSin = Math.sin(camYaw);
+
+  // Initial HUD push & camera start position
+  useEffect(() => {
+    const camX = getConfig('cameraX');
+    const camZ = getConfig('cameraZ');
+    const offX = camX * camCos + camZ * camSin;
+    const offZ = -camX * camSin + camZ * camCos;
+    camera.position.set(
+      spawnCorner[0] + offX,
+      getConfig('cameraY'),
+      spawnCorner[2] + offZ,
+    );
+    _camCurrentLook.set(spawnCorner[0], PLAYER_EYE_HEIGHT, spawnCorner[2]);
+    camera.lookAt(_camCurrentLook);
+    emitHudSnapshot();
+  }, [camera, emitHudSnapshot, spawnCorner, camCos, camSin]);
+
+  const spawnParticles = (
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    colorType: 0 | 1,
+    speed = 5,
+  ) => {
+    const pool = particlesRef.current;
+    let spawned = 0;
+    for (let i = 0; i < pool.length && spawned < count; i++) {
+      const p = pool[i];
+      if (p.active) continue;
+      p.active = true;
+      p.x = x;
+      p.y = Math.max(0.15, y);
+      p.z = z;
+      const a = Math.random() * Math.PI * 2;
+      const up = 1.5 + Math.random() * speed;
+      const rad = (0.3 + Math.random() * 0.8) * speed;
+      p.vx = Math.cos(a) * rad;
+      p.vy = up;
+      p.vz = Math.sin(a) * rad;
+      p.maxLife = 0.35 + Math.random() * 0.3;
+      p.life = p.maxLife;
+      p.scale = 0.08 + Math.random() * 0.1;
+      p.colorType = colorType;
+      spawned++;
+    }
+  };
+
+  const spawnSnowball = (
+    owner: FighterRuntime,
+    dirX: number,
+    dirZ: number,
+    spreadOffsetRad = 0,
+  ) => {
+    const pool = snowballsRef.current;
+    let slot: SnowballSlot | null = null;
+    for (let i = 0; i < pool.length; i++) {
+      if (!pool[i].active) {
+        slot = pool[i];
+        break;
+      }
+    }
+    if (!slot) return;
+
+    const cos = Math.cos(spreadOffsetRad);
+    const sin = Math.sin(spreadOffsetRad);
+    const rx = dirX * cos - dirZ * sin;
+    const rz = dirX * sin + dirZ * cos;
+
+    const spd = getConfig('snowballSpeed');
+    slot.active = true;
+    slot.ownerId = owner.id;
+    slot.x = owner.pos.x + rx * 0.75;
+    slot.y = owner.pos.y + 0.82;
+    slot.z = owner.pos.z + rz * 0.75;
+    slot.vx = rx * spd;
+    slot.vy = 2.4;
+    slot.vz = rz * spd;
+    slot.life = 1.8;
+  };
+
+  const stateSendAccumRef = useRef(0);
+
+  const spawnNetworkSnowball = (
+    ownerId: string,
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+  ) => {
+    const pool = snowballsRef.current;
+    let slot: SnowballSlot | null = null;
+    for (let i = 0; i < pool.length; i++) {
+      if (!pool[i].active) {
+        slot = pool[i];
+        break;
+      }
+    }
+    if (!slot) return;
+    slot.active = true;
+    slot.ownerId = ownerId;
+    slot.x = x;
+    slot.y = y;
+    slot.z = z;
+    slot.vx = vx;
+    slot.vy = vy;
+    slot.vz = vz;
+    slot.life = 2.2;
+  };
+
+  const triggerThrow = (fighter: FighterRuntime, dirX: number, dirZ: number) => {
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const nx = dirX / len;
+    const nz = dirZ / len;
+    fighter.rotY = Math.atan2(nx, nz) + Math.PI;
+    fighter.throwCooldown = getConfig('throwCooldown');
+    fighter.actionTimer = 0.22;
+
+    if (isOnline && multiplayerClient) {
+      multiplayerClient.sendThrow({
+        ox: fighter.pos.x + nx * 0.75,
+        oy: fighter.pos.y + 0.95,
+        oz: fighter.pos.z + nz * 0.75,
+        dx: nx,
+        dy: 0.12,
+        dz: nz,
+      });
+    } else {
+      spawnSnowball(fighter, nx, nz, 0);
+    }
+    if (fighter.isPlayer) {
+      gameAudio.playMeleePunch();
+    }
+  };
+
+  useFrame(({clock}, delta) => {
+    const dt = Math.min(delta, 0.05);
+    const elapsed = clock.getElapsedTime();
+    const clk = matchClockRef.current;
+    const fighters = fightersRef.current;
+    const player = fighters.find((f) => f.isPlayer) ?? fighters[0];
+    if (!player) return;
+
+    let netScoreChanged = false;
+    if (isOnline && multiplayerClient) {
+      // Drain authoritative server events even if round just ended
+      if (multiplayerClient.pendingEvents.length > 0) {
+        const events = multiplayerClient.pendingEvents.splice(0);
+        for (let e = 0; e < events.length; e++) {
+          const ev = events[e];
+          if (ev.type === 'snowball_spawn') {
+            const owner = fighters[ev.ownerSlot];
+            if (owner) {
+              owner.actionTimer = 0.25;
+              spawnNetworkSnowball(owner.id, ev.x, ev.y, ev.z, ev.vx, ev.vy, ev.vz);
+            }
+          } else if (ev.type === 'hit') {
+            spawnParticles(ev.x, ev.y, ev.z, 14, 1, 5.5);
+            const attacker = fighters[ev.attackerSlot];
+            const target = fighters[ev.targetSlot];
+            if (attacker?.isPlayer) {
+              gameAudio.playCoinPickup();
+              clk.shakeTimer = 0.12;
+              clk.shakeMag = 0.12;
+            }
+            if (target?.isPlayer) {
+              gameAudio.playErrorBuzz();
+              clk.shakeTimer = 0.18;
+              clk.shakeMag = 0.22;
+            }
+            if (ev.knockedOut && target) {
+              if (attacker?.isPlayer) {
+                gameAudio.playPowerupChime();
+                clk.bannerText = `KNOCKED OUT ${target.name.toUpperCase()}! +${ev.koPoints}`;
+                clk.bannerTimer = 1.6;
+              }
+              const sp = SPAWN_CORNERS[target.spawnIndex];
+              if (target.isPlayer && target.bodyRef && isBodyAlive(target.bodyRef)) {
+                target.bodyRef.setTranslation({x: sp[0], y: 0.4, z: sp[2]}, true);
+                target.bodyRef.setLinvel({x: 0, y: 0, z: 0}, true);
+              }
+              target.pos.set(sp[0], 0.4, sp[2]);
+              spawnParticles(sp[0], 1.1, sp[2], 18, 1, 5);
+              netScoreChanged = true;
+            }
+          } else if (ev.type === 'pickup') {
+            spawnParticles(ev.x, 0.9, ev.z, 12, 1, 4.5);
+            const taker = fighters[ev.slotIndex];
+            if (taker?.isPlayer) {
+              gameAudio.playPowerupChime();
+              clk.bannerText = 'HOT COCOA BOOST!';
+              clk.bannerTimer = 1.4;
+            }
+          } else if (ev.type === 'round_over') {
+            clk.finished = true;
+            for (const sf of ev.fighters) {
+              const f = fighters[sf.slotIndex];
+              if (f) {
+                f.name = sf.name;
+                f.score = sf.score;
+                f.hits = sf.hits;
+                f.knockdowns = sf.knockdowns;
+                f.hp = sf.hp;
+              }
+            }
+            emitHudSnapshot(null);
+            const sorted = [...fighters].sort((a, b) => {
+              if (b.score !== a.score) return b.score - a.score;
+              if (b.knockdowns !== a.knockdowns) return b.knockdowns - a.knockdowns;
+              return a.isPlayer ? -1 : b.isPlayer ? 1 : 0;
+            });
+            const playerWon = sorted[0]?.isPlayer ?? false;
+            setGameState((prev) => ({
+              ...prev,
+              score: player.score,
+              timer: 0,
+              status: playerWon ? 'VICTORY' : 'GAME_OVER',
+            }));
+            return;
+          } else if (ev.type === 'round_started') {
+            clk.finished = false;
+            clk.timeLeft = ev.timeLeft;
+            clk.launchTimer = ev.launchTimer;
+            for (const sb of snowballsRef.current) sb.active = false;
+            for (const f of fighters) {
+              const sp = SPAWN_CORNERS[f.spawnIndex];
+              f.score = 0;
+              f.hits = 0;
+              f.knockdowns = 0;
+              f.hp = f.maxHp;
+              f.shieldTimer = 0;
+              f.speedTimer = 0;
+              f.pos.set(sp[0], 0.2, sp[2]);
+              if (f.bodyRef && isBodyAlive(f.bodyRef)) {
+                f.bodyRef.setTranslation({x: sp[0], y: 0.2, z: sp[2]}, true);
+                f.bodyRef.setLinvel({x: 0, y: 0, z: 0}, true);
+              }
+            }
+            setGameState((prev) => ({
+              ...prev,
+              score: 0,
+              timer: ev.timeLeft,
+              status: 'PLAYING',
+            }));
+          }
+        }
+      }
+
+      const snap = multiplayerClient.latestSnapshot;
+      if (snap) {
+        clk.timeLeft = snap.timeLeft;
+        clk.launchTimer = snap.launchTimer;
+        for (const spk of snap.pickups) {
+          const pk = pickupsRef.current.find((p) => p.id === spk.id);
+          if (pk) pk.cooldown = spk.cooldown;
+        }
+        for (const sf of snap.fighters) {
+          const f = fighters[sf.slotIndex];
+          if (!f) continue;
+          f.active = sf.active !== false;
+          f.name = sf.name;
+          f.hp = sf.hp;
+          f.maxHp = sf.maxHp;
+          f.score = sf.score;
+          f.hits = sf.hits;
+          f.knockdowns = sf.knockdowns;
+          f.shieldTimer = sf.shieldTimer;
+          f.speedTimer = sf.speedTimer;
+          if (!f.isPlayer) {
+            f.actionTimer = Math.max(f.actionTimer, sf.actionTimer);
+            f.velX = sf.vx;
+            f.velZ = sf.vz;
+          }
+        }
+      }
+    }
+
+    if (isPaused || clk.finished) return;
+
+    const input = inputRef.current;
+    const touch = touchRef.current;
+
+    // 1. Portrait camera FOV & pullback adaptation
+    const aspect = size.width / Math.max(1, size.height);
+    const baseFov = getConfig('fov');
+    if (camera instanceof THREE.PerspectiveCamera) {
+      const targetFov =
+        aspect < 1
+          ? Math.min(82, baseFov / Math.pow(Math.max(aspect, 0.45), 0.44))
+          : baseFov;
+      if (Math.abs(camera.fov - targetFov) > 0.2) {
+        camera.fov = targetFov;
+        camera.updateProjectionMatrix();
+      }
+    }
+
+    // 2. Launch countdown gap ("3 · 2 · 1 · GO!")
+    if (clk.launchTimer > 0) {
+      clk.launchTimer -= dt;
+      const stepLabel =
+        clk.launchTimer > 1.1 ? '3' : clk.launchTimer > 0.55 ? '2' : clk.launchTimer > 0 ? '1' : 'GO!';
+      clk.bannerText = stepLabel;
+
+      // Early release if player actively steers/throws after 0.5s
+      const playerInputActive =
+        input.actions.up ||
+        input.actions.down ||
+        input.actions.left ||
+        input.actions.right ||
+        touch.stickActive ||
+        (touch.taps.throw ?? 0) > 0;
+      if (clk.launchTimer < 1.1 && playerInputActive) {
+        clk.launchTimer = 0;
+        clk.bannerText = 'GO!';
+        clk.bannerTimer = 0.8;
+        gameAudio.playConfirmSelect();
+      } else if (clk.launchTimer <= 0) {
+        clk.launchTimer = 0;
+        clk.bannerText = 'GO!';
+        clk.bannerTimer = 0.8;
+        gameAudio.playConfirmSelect();
+      }
+
+      // Still sync camera cleanly onto player during countdown
+      for (let i = 0; i < fighters.length; i++) {
+        const f = fighters[i];
+        if (f.bodyRef && isBodyAlive(f.bodyRef)) {
+          const t = f.bodyRef.translation();
+          f.pos.set(t.x, t.y, t.z);
+          f.bodyRef.setLinvel({x: 0, y: f.bodyRef.linvel().y, z: 0}, true);
+        }
+        if (f.groupRef) f.groupRef.rotation.y = f.rotY;
+      }
+
+      const distPull =
+        aspect < 1 ? Math.min(1.5, 1 / Math.sqrt(Math.max(aspect, 0.45))) : 1;
+      const cX = getConfig('cameraX');
+      const cZ = getConfig('cameraZ') * distPull;
+      _camDesired.set(
+        player.pos.x + (cX * camCos + cZ * camSin),
+        player.pos.y + getConfig('cameraY') * distPull,
+        player.pos.z + (-cX * camSin + cZ * camCos),
+      );
+      camera.position.x = THREE.MathUtils.damp(camera.position.x, _camDesired.x, CAMERA_POS_DAMP, dt);
+      camera.position.y = THREE.MathUtils.damp(camera.position.y, _camDesired.y, CAMERA_POS_DAMP, dt);
+      camera.position.z = THREE.MathUtils.damp(camera.position.z, _camDesired.z, CAMERA_POS_DAMP, dt);
+      _camLookAt.copy(player.pos);
+      _camLookAt.y += PLAYER_EYE_HEIGHT;
+      _camCurrentLook.x = THREE.MathUtils.damp(_camCurrentLook.x, _camLookAt.x, CAMERA_LOOK_DAMP, dt);
+      _camCurrentLook.y = THREE.MathUtils.damp(_camCurrentLook.y, _camLookAt.y, CAMERA_LOOK_DAMP, dt);
+      _camCurrentLook.z = THREE.MathUtils.damp(_camCurrentLook.z, _camLookAt.z, CAMERA_LOOK_DAMP, dt);
+      camera.lookAt(_camCurrentLook);
+
+      clk.hudSyncAccum += dt;
+      if (clk.hudSyncAccum >= 0.1) {
+        clk.hudSyncAccum = 0;
+        emitHudSnapshot();
+      }
+      return;
+    }
+
+    // 3. Match 5-minute countdown timer
+    if (!isOnline) {
+      clk.timeLeft = Math.max(0, clk.timeLeft - dt);
+    }
+    if (clk.bannerTimer > 0) {
+      clk.bannerTimer = Math.max(0, clk.bannerTimer - dt);
+    }
+    if (!isOnline && clk.timeLeft <= 0 && !clk.finished) {
+      clk.finished = true;
+      emitHudSnapshot(null);
+      const sorted = [...fighters].sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (b.knockdowns !== a.knockdowns) return b.knockdowns - a.knockdowns;
+        return a.isPlayer ? -1 : b.isPlayer ? 1 : 0;
+      });
+      const playerWon = sorted[0]?.isPlayer ?? false;
+      setGameState((prev) => ({
+        ...prev,
+        score: player.score,
+        timer: 0,
+        status: playerWon ? 'VICTORY' : 'GAME_OVER',
+      }));
+      return;
+    }
+
+    const baseSpeed = getConfig('playerSpeed');
+    const jumpVel = getConfig('jumpSpeed');
+    const dashSpd = getConfig('dashSpeed');
+    const koPts = getConfig('koBonusPoints');
+    const dmg = getConfig('snowballDamage');
+    const extraAssist = assistOnRef.current;
+
+    // 4. Update all competitors (Player + AI)
+    const nextAnimState: Record<string, 'idle' | 'walk' | 'run' | 'action'> = {};
+    let animChanged = false;
+
+    for (let i = 0; i < fighters.length; i++) {
+      const f = fighters[i];
+      const body = f.bodyRef;
+      const group = f.groupRef;
+      if (!body || !group || !isBodyAlive(body)) continue;
+
+      if (!f.active) {
+        group.visible = false;
+        if (f.crownRef) f.crownRef.visible = false;
+        if (f.shieldMeshRef) f.shieldMeshRef.visible = false;
+        body.setTranslation({x: 0, y: -50, z: 0}, true);
+        body.setLinvel({x: 0, y: 0, z: 0}, true);
+        syncFighterDom(f);
+        continue;
+      }
+      group.visible = true;
+
+      const t = body.translation();
+      f.pos.set(t.x, t.y, t.z);
+      const curVel = body.linvel();
+      let nextVelY = curVel.y;
+      const onFloor = f.pos.y <= 0.22 && Math.abs(curVel.y) < 1.2;
+      const onFort =
+        f.pos.y > 0.22 &&
+        Math.abs(curVel.y) < 0.45 &&
+        hitsSnowFort(f.pos.x, f.pos.y - 0.14, f.pos.z);
+      f.grounded = onFloor || onFort;
+
+      // Tick cooldowns & buffs
+      f.throwCooldown = Math.max(0, f.throwCooldown - dt);
+      f.dashTimer = Math.max(0, f.dashTimer - dt);
+      f.dashCooldown = Math.max(0, f.dashCooldown - dt);
+      f.jumpCooldown = Math.max(0, f.jumpCooldown - dt);
+      f.shieldTimer = Math.max(0, f.shieldTimer - dt);
+      f.speedTimer = Math.max(0, f.speedTimer - dt);
+      f.actionTimer = Math.max(0, f.actionTimer - dt);
+
+      // Update floating visual indicators imperatively
+      if (f.crownRef) {
+        f.crownRef.visible = f.isLeader;
+        if (f.isLeader) {
+          f.crownRef.rotation.y += dt * 2.2;
+          f.crownRef.position.y = 1.98 + Math.sin(elapsed * 4) * 0.06;
+        }
+      }
+      if (f.shieldMeshRef) {
+        f.shieldMeshRef.visible = f.shieldTimer > 0;
+        if (f.shieldTimer > 0) {
+          f.shieldMeshRef.rotation.y += dt * 3;
+        }
+      }
+      syncFighterDom(f);
+
+      const speedMult = (f.speedTimer > 0 ? 1.35 : 1.0) * (f.isPlayer ? 1.0 : extraAssist ? 0.88 : 1.0);
+      let isMoving = false;
+
+      if (f.isPlayer) {
+        // --- PLAYER INPUT (Keyboard + Touch merged) ---
+        _moveDir.set(0, 0, 0);
+        if (!isInputBlocked) {
+          if (input.actions.left) _moveDir.x -= 1;
+          if (input.actions.right) _moveDir.x += 1;
+          if (input.actions.up) _moveDir.z -= 1;
+          if (input.actions.down) _moveDir.z += 1;
+        }
+
+        if (!isInputBlocked && touch.stickActive && Math.hypot(touch.stickX, touch.stickY) > JOYSTICK_DEADZONE) {
+          const shaped = shapeStick(
+            touch.stickX,
+            touch.stickY,
+            getConfig('touchDeadZone'),
+            getConfig('touchSteerExpo'),
+          );
+          _moveDir.x += shaped.x;
+          _moveDir.z += shaped.y;
+        } else if (!isInputBlocked && input.analogMove && Math.hypot(input.analogMove.x, input.analogMove.y) > JOYSTICK_DEADZONE) {
+          _moveDir.x += input.analogMove.x;
+          _moveDir.z += input.analogMove.y;
+        }
+
+        const lenSq = _moveDir.lengthSq();
+        isMoving = lenSq > MOVE_EPSILON_SQ;
+        if (isMoving) {
+          if (lenSq > 1) _moveDir.normalize();
+          // Rotate screen-relative input into world space to match camera facing center
+          const ix = _moveDir.x;
+          const iz = _moveDir.z;
+          _moveDir.x = ix * camCos + iz * camSin;
+          _moveDir.z = -ix * camSin + iz * camCos;
+        }
+
+        // Jump (Spacebar or Touch JUMP)
+        const jumpTap = (touch.taps.jump ?? 0) > 0;
+        if (jumpTap) touch.taps.jump = 0;
+        const jumpKey = input.actions.jump;
+        const jumpTriggered = jumpTap || (jumpKey && !clk.prevJumpKey);
+        clk.prevJumpKey = jumpKey;
+        if (jumpTriggered && f.grounded && f.jumpCooldown <= 0) {
+          nextVelY = jumpVel;
+          f.jumpCooldown = 0.22;
+          gameAudio.playRetroJump();
+          spawnParticles(f.pos.x, f.pos.y + 0.18, f.pos.z, 8, 0, 3);
+        }
+
+        // Dash (Shift or Touch DASH)
+        const dashTap = (touch.taps.dash ?? 0) > 0;
+        if (dashTap) touch.taps.dash = 0;
+        const dashKey = input.actions.dash;
+        const dashTriggered = dashTap || (dashKey && !clk.prevDashKey);
+        clk.prevDashKey = dashKey;
+        if (dashTriggered && f.dashCooldown <= 0) {
+          f.dashTimer = 0.22;
+          f.dashCooldown = 1.8;
+          if (isMoving) {
+            f.dashDirX = _moveDir.x;
+            f.dashDirZ = _moveDir.z;
+          } else {
+            f.dashDirX = -Math.sin(f.rotY);
+            f.dashDirZ = -Math.cos(f.rotY);
+          }
+          gameAudio.playJumpLandingThud();
+          spawnParticles(f.pos.x, 0.25, f.pos.z, 12, 1, 4.5);
+        }
+
+        // Smooth velocity & rotation transitions (no instant velocity snapping)
+        if (f.dashTimer > 0) {
+          f.velX = THREE.MathUtils.damp(f.velX, f.dashDirX * dashSpd, 14, dt);
+          f.velZ = THREE.MathUtils.damp(f.velZ, f.dashDirZ * dashSpd, 14, dt);
+        } else {
+          if (isMoving) {
+            const targetRotY = Math.atan2(_moveDir.x, _moveDir.z) + Math.PI;
+            const turn =
+              THREE.MathUtils.euclideanModulo(
+                targetRotY - f.rotY + Math.PI,
+                Math.PI * 2,
+              ) - Math.PI;
+            const maxTurn = PLAYER_TURN_RATE * dt;
+            f.rotY += THREE.MathUtils.clamp(turn, -maxTurn, maxTurn);
+          }
+          const targetVx = isMoving ? _moveDir.x * baseSpeed * speedMult : 0;
+          const targetVz = isMoving ? _moveDir.z * baseSpeed * speedMult : 0;
+          f.velX = THREE.MathUtils.damp(f.velX, targetVx, MOVE_ACCEL_DAMP, dt);
+          f.velZ = THREE.MathUtils.damp(f.velZ, targetVz, MOVE_ACCEL_DAMP, dt);
+        }
+        body.setLinvel(
+          toVec3({
+            x: f.velX,
+            y: nextVelY,
+            z: f.velZ,
+          }),
+          true,
+        );
+
+        // Throwing (Mouse Click / F / E / Touch THROW hold or tap)
+        const throwTap = (touch.taps.throw ?? 0) > 0;
+        if (throwTap) touch.taps.throw = 0;
+        const touchThrowHeld = Boolean(touch.held.throw);
+        const mouseFiring = !touch.usingTouch && input.actions.tap;
+        const keyFiring = input.actions.throw;
+        const wantsThrow = throwTap || touchThrowHeld || mouseFiring || keyFiring;
+
+        if (wantsThrow && f.throwCooldown <= 0) {
+          // Determine aim direction
+          let aimX = -Math.sin(f.rotY);
+          let aimZ = -Math.cos(f.rotY);
+
+          if (!touch.usingTouch && (mouseFiring || (input.pointer.nx !== 0 && input.pointer.ny !== 0))) {
+            _pointerNdc.set(input.pointer.nx, input.pointer.ny);
+            _raycaster.setFromCamera(_pointerNdc, camera);
+            if (_raycaster.ray.intersectPlane(_groundPlane, _planeHit)) {
+              _aimDir.set(_planeHit.x - f.pos.x, 0, _planeHit.z - f.pos.z);
+              if (_aimDir.lengthSq() > 0.1) {
+                _aimDir.normalize();
+                aimX = _aimDir.x;
+                aimZ = _aimDir.z;
+              }
+            }
+          } else {
+            // Touch or keyboard-only throw: auto-target nearest visible rival within range
+            let bestDist = 26;
+            let bestTarget: FighterRuntime | null = null;
+            for (let j = 1; j < fighters.length; j++) {
+              const cand = fighters[j];
+              const d = Math.hypot(cand.pos.x - f.pos.x, cand.pos.z - f.pos.z);
+              // Prefer closer targets and slightly favor the #1 leader
+              const scoreBias = cand.isLeader ? d - 3.5 : d;
+              if (d < 26 && scoreBias < bestDist) {
+                bestDist = scoreBias;
+                bestTarget = cand;
+              }
+            }
+            if (bestTarget) {
+              // Subtle lead-aim toward rival
+              aimX = bestTarget.pos.x - f.pos.x;
+              aimZ = bestTarget.pos.z - f.pos.z;
+              const l = Math.hypot(aimX, aimZ) || 1;
+              aimX /= l;
+              aimZ /= l;
+            }
+          }
+
+          // Optional aim-assist cone nudge (always on touch, or when Assist toggle is On)
+          if (touch.usingTouch || extraAssist) {
+            const coneRad = THREE.MathUtils.degToRad(
+              getConfig('aimAssistDegrees') + (extraAssist ? 10 : 0),
+            );
+            let closestAngle = coneRad;
+            let snapDirX = aimX;
+            let snapDirZ = aimZ;
+            for (let j = 1; j < fighters.length; j++) {
+              const cand = fighters[j];
+              const dx = cand.pos.x - f.pos.x;
+              const dz = cand.pos.z - f.pos.z;
+              const d = Math.hypot(dx, dz);
+              if (d > 25 || d < 0.2) continue;
+              const dot = (dx / d) * aimX + (dz / d) * aimZ;
+              const ang = Math.acos(THREE.MathUtils.clamp(dot, -1, 1));
+              if (ang < closestAngle) {
+                closestAngle = ang;
+                snapDirX = dx / d;
+                snapDirZ = dz / d;
+              }
+            }
+            aimX = snapDirX;
+            aimZ = snapDirZ;
+          }
+
+          triggerThrow(f, aimX, aimZ);
+        }
+        clk.prevTap = input.actions.tap;
+        clk.prevThrowKey = input.actions.throw;
+      } else if (isOnline && multiplayerClient) {
+        // --- ONLINE REMOTE FIGHTER (Human or Server Bot) ---
+        const sf = multiplayerClient.latestSnapshot?.fighters[i];
+        if (sf) {
+          f.pos.x = THREE.MathUtils.damp(f.pos.x, sf.x, 14, dt);
+          f.pos.y = THREE.MathUtils.damp(f.pos.y, sf.y, 14, dt);
+          f.pos.z = THREE.MathUtils.damp(f.pos.z, sf.z, 14, dt);
+          const turn =
+            THREE.MathUtils.euclideanModulo(sf.rotY - f.rotY + Math.PI, Math.PI * 2) -
+            Math.PI;
+          f.rotY += turn * Math.min(1, dt * 14);
+          body.setTranslation({x: f.pos.x, y: f.pos.y, z: f.pos.z}, true);
+          body.setLinvel({x: 0, y: 0, z: 0}, true);
+          isMoving = Math.hypot(sf.vx, sf.vz) > 0.35;
+        }
+      } else {
+        // --- AI RIVAL LOGIC ---
+        f.aiThinkTimer -= dt;
+        if (f.aiThinkTimer <= 0) {
+          f.aiThinkTimer = 0.55 + Math.random() * 0.45;
+          if (Math.random() < 0.3) f.strafeSign *= -1;
+          if (f.grounded && f.jumpCooldown <= 0 && Math.random() < 0.16) {
+            nextVelY = jumpVel * 0.9;
+            f.jumpCooldown = 0.25;
+          }
+        }
+
+        // Choose target rival (prefer leader or nearest)
+        let target: FighterRuntime = fighters[0];
+        let bestScore = Infinity;
+        for (let j = 0; j < fighters.length; j++) {
+          if (j === i) continue;
+          const cand = fighters[j];
+          const d = Math.hypot(cand.pos.x - f.pos.x, cand.pos.z - f.pos.z);
+          const priority =
+            f.personality === 'rusher' && cand.isLeader ? d - 5 : d;
+          if (priority < bestScore) {
+            bestScore = priority;
+            target = cand;
+          }
+        }
+
+        // Look for active pickup if hunter or low HP
+        let goalX = target.pos.x;
+        let goalZ = target.pos.z;
+        let chasingPickup = false;
+        if (f.personality === 'hunter' || f.hp < 55) {
+          let bestPkDist = f.hp < 55 ? 24 : 16;
+          for (let p = 0; p < pickupsRef.current.length; p++) {
+            const pk = pickupsRef.current[p];
+            if (pk.cooldown > 0) continue;
+            if (f.hp < 55 && pk.kind !== 'cocoa' && f.personality !== 'hunter') continue;
+            const dp = Math.hypot(pk.x - f.pos.x, pk.z - f.pos.z);
+            if (dp < bestPkDist) {
+              bestPkDist = dp;
+              goalX = pk.x;
+              goalZ = pk.z;
+              chasingPickup = true;
+            }
+          }
+        }
+
+        const dx = goalX - f.pos.x;
+        const dz = goalZ - f.pos.z;
+        const dist = Math.hypot(dx, dz) || 1;
+        const dirX = dx / dist;
+        const dirZ = dz / dist;
+
+        _moveDir.set(0, 0, 0);
+        if (chasingPickup) {
+          _moveDir.x = dirX;
+          _moveDir.z = dirZ;
+        } else {
+          const idealRange = f.personality === 'rusher' ? 6.5 : 10.5;
+          const radialPush = dist > idealRange + 2 ? 0.85 : dist < idealRange - 2 ? -0.65 : 0.1;
+          const strafeAmt = f.personality === 'strafer' ? 0.9 : 0.55;
+          _moveDir.x = dirX * radialPush - dirZ * strafeAmt * f.strafeSign;
+          _moveDir.z = dirZ * radialPush + dirX * strafeAmt * f.strafeSign;
+        }
+
+        // Keep away from outer stadium wall
+        const centerDist = Math.hypot(f.pos.x, f.pos.z);
+        if (centerDist > arenaRadius - 3.5) {
+          _moveDir.x -= (f.pos.x / centerDist) * 1.4;
+          _moveDir.z -= (f.pos.z / centerDist) * 1.4;
+        }
+
+        const mLen = _moveDir.length();
+        isMoving = mLen > 0.05;
+        const aiSpeed = baseSpeed * 0.78 * speedMult;
+        if (isMoving) {
+          _moveDir.divideScalar(mLen);
+          f.velX = THREE.MathUtils.damp(f.velX, _moveDir.x * aiSpeed, 8, dt);
+          f.velZ = THREE.MathUtils.damp(f.velZ, _moveDir.z * aiSpeed, 8, dt);
+          const targetRotY = Math.atan2(_moveDir.x, _moveDir.z) + Math.PI;
+          const turn =
+            THREE.MathUtils.euclideanModulo(targetRotY - f.rotY + Math.PI, Math.PI * 2) -
+            Math.PI;
+          f.rotY += THREE.MathUtils.clamp(turn, -6 * dt, 6 * dt);
+        } else {
+          f.velX = THREE.MathUtils.damp(f.velX, 0, 8, dt);
+          f.velZ = THREE.MathUtils.damp(f.velZ, 0, 8, dt);
+        }
+        body.setLinvel(
+          toVec3({
+            x: f.velX,
+            y: nextVelY,
+            z: f.velZ,
+          }),
+          true,
+        );
+
+        // AI throwing against target rival
+        const targetDist = Math.hypot(target.pos.x - f.pos.x, target.pos.z - f.pos.z);
+        const aiCooldownScale = extraAssist ? 1.25 : 1.0;
+        if (
+          f.throwCooldown <= 0 &&
+          targetDist < 21 &&
+          target.shieldTimer <= 0
+        ) {
+          // Slight angular spread so dodging feels fair and fun
+          const spread = (Math.random() - 0.5) * (extraAssist ? 0.24 : 0.14);
+          const tdx = target.pos.x - f.pos.x;
+          const tdz = target.pos.z - f.pos.z;
+          const cos = Math.cos(spread);
+          const sin = Math.sin(spread);
+          triggerThrow(f, tdx * cos - tdz * sin, tdx * sin + tdz * cos);
+          f.throwCooldown = (1.15 + Math.random() * 0.55) * aiCooldownScale;
+        }
+      }
+
+      group.rotation.y = f.rotY;
+
+      const desiredAnim: 'idle' | 'walk' | 'run' | 'action' =
+        f.actionTimer > 0
+          ? 'action'
+          : f.dashTimer > 0 || f.speedTimer > 0
+            ? 'run'
+            : isMoving
+              ? 'walk'
+              : 'idle';
+      nextAnimState[f.id] = desiredAnim;
+      if (animStates[f.id] !== desiredAnim) animChanged = true;
+    }
+
+    if (animChanged) {
+      setAnimStates(nextAnimState);
+    }
+
+    // 5. Update Pickups
+    const pickupRadius = (touch.usingTouch || extraAssist) ? 1.95 : 1.55;
+    for (let p = 0; p < pickupsRef.current.length; p++) {
+      const pk = pickupsRef.current[p];
+      if (pk.cooldown > 0) {
+        pk.cooldown = Math.max(0, pk.cooldown - dt);
+        if (pk.groupRef) pk.groupRef.visible = pk.cooldown <= 0;
+        continue;
+      }
+      if (pk.groupRef) {
+        pk.groupRef.visible = true;
+        pk.groupRef.rotation.y += dt * 1.8;
+        pk.groupRef.position.y = 0.85 + Math.sin(elapsed * 3.2 + p) * 0.18;
+      }
+
+      if (isOnline) continue;
+
+      for (let i = 0; i < fighters.length; i++) {
+        const f = fighters[i];
+        const d = Math.hypot(f.pos.x - pk.x, f.pos.z - pk.z);
+        if (d <= pickupRadius) {
+          pk.cooldown = 14;
+          if (pk.groupRef) pk.groupRef.visible = false;
+          f.hp = Math.min(f.maxHp, f.hp + 50);
+          f.speedTimer = 6.5;
+          spawnParticles(pk.x, 1.0, pk.z, 14, 1, 4.5);
+          if (f.isPlayer) {
+            gameAudio.playPowerupChime();
+            clk.bannerText = 'HOT COCOA BOOST!';
+            clk.bannerTimer = 1.8;
+          }
+          emitHudSnapshot();
+          break;
+        }
+      }
+    }
+
+    // 6. Step Snowball Projectiles & Check Collisions
+    const snowPool = snowballsRef.current;
+    const sbMesh = snowballInstRef.current;
+    const shMesh = shadowInstRef.current;
+    const grav = -9.5;
+    let scoreChanged = false;
+
+    for (let i = 0; i < MAX_SNOWBALLS; i++) {
+      const sb = snowPool[i];
+      if (!sb.active) {
+        if (sbMesh) {
+          _instDummy.position.set(0, -50, 0);
+          _instDummy.scale.setScalar(0.001);
+          _instDummy.updateMatrix();
+          sbMesh.setMatrixAt(i, _instDummy.matrix);
+        }
+        if (shMesh) {
+          _shadowDummy.position.set(0, -50, 0);
+          _shadowDummy.scale.setScalar(0.001);
+          _shadowDummy.updateMatrix();
+          shMesh.setMatrixAt(i, _shadowDummy.matrix);
+        }
+        continue;
+      }
+
+      sb.life -= dt;
+      sb.vy += grav * dt;
+      sb.x += sb.vx * dt;
+      sb.y += sb.vy * dt;
+      sb.z += sb.vz * dt;
+
+      // World / Fort / Boundary collisions
+      let exploded = false;
+      if (
+        sb.life <= 0 ||
+        sb.y <= 0.16 ||
+        sb.x * sb.x + sb.z * sb.z >= arenaRadius * arenaRadius ||
+        hitsSnowFort(sb.x, sb.y, sb.z)
+      ) {
+        exploded = true;
+        spawnParticles(sb.x, Math.max(0.2, sb.y), sb.z, 8, 0, 4);
+      }
+
+      // Competitor hit checks (server-authoritative when online)
+      if (!exploded && !isOnline) {
+        const hitRadSq = 0.78 * 0.78;
+        for (let j = 0; j < fighters.length; j++) {
+          const target = fighters[j];
+          if (target.id === sb.ownerId || target.shieldTimer > 0) continue;
+          const dx = sb.x - target.pos.x;
+          const dz = sb.z - target.pos.z;
+          if (
+            dx * dx + dz * dz <= hitRadSq &&
+            sb.y >= target.pos.y - 0.1 &&
+            sb.y <= target.pos.y + 1.85
+          ) {
+            exploded = true;
+            const attacker = fighters.find((f) => f.id === sb.ownerId);
+            target.hp = Math.max(0, target.hp - dmg);
+            syncFighterDom(target);
+
+            spawnParticles(sb.x, sb.y, sb.z, 14, 1, 5.5);
+
+            if (attacker) {
+              attacker.hits += 1;
+              if (attacker.isPlayer) {
+                gameAudio.playCoinPickup();
+                clk.shakeTimer = 0.12;
+                clk.shakeMag = 0.12;
+              }
+            }
+            if (target.isPlayer) {
+              gameAudio.playErrorBuzz();
+              clk.shakeTimer = 0.18;
+              clk.shakeMag = 0.22;
+            }
+
+            if (target.hp <= 0) {
+              if (attacker) {
+                attacker.knockdowns += 1;
+                attacker.score += koPts;
+                if (attacker.isPlayer) {
+                  gameAudio.playPowerupChime();
+                  clk.bannerText = `KNOCKED OUT ${target.name.toUpperCase()}! +${koPts}`;
+                  clk.bannerTimer = 1.6;
+                }
+              }
+              // Respawn knocked-out competitor at their spawn corner with 2.2s shield
+              const sp = SPAWN_CORNERS[target.spawnIndex];
+              target.hp = target.maxHp;
+              target.shieldTimer = 2.2;
+              target.velX = 0;
+              target.velZ = 0;
+              syncFighterDom(target);
+              if (target.bodyRef && isBodyAlive(target.bodyRef)) {
+                target.bodyRef.setTranslation({x: sp[0], y: 0.4, z: sp[2]}, true);
+                target.bodyRef.setLinvel({x: 0, y: 0, z: 0}, true);
+              }
+              target.pos.set(sp[0], 0.4, sp[2]);
+              spawnParticles(sp[0], 1.1, sp[2], 18, 1, 5);
+            }
+
+            scoreChanged = true;
+            break;
+          }
+        }
+      }
+
+      if (exploded) {
+        sb.active = false;
+        if (sbMesh) {
+          _instDummy.position.set(0, -50, 0);
+          _instDummy.scale.setScalar(0.001);
+          _instDummy.updateMatrix();
+          sbMesh.setMatrixAt(i, _instDummy.matrix);
+        }
+        if (shMesh) {
+          _shadowDummy.position.set(0, -50, 0);
+          _shadowDummy.scale.setScalar(0.001);
+          _shadowDummy.updateMatrix();
+          shMesh.setMatrixAt(i, _shadowDummy.matrix);
+        }
+      } else {
+        if (sbMesh) {
+          _instDummy.position.set(sb.x, sb.y, sb.z);
+          _instDummy.scale.setScalar(0.19);
+          _instDummy.updateMatrix();
+          sbMesh.setMatrixAt(i, _instDummy.matrix);
+          sbMesh.setColorAt(i, _snowColor);
+        }
+        if (shMesh) {
+          _shadowDummy.position.set(sb.x, 0.03, sb.z);
+          const s = Math.max(0.08, 0.26 - sb.y * 0.04);
+          _shadowDummy.rotation.set(-Math.PI / 2, 0, 0);
+          _shadowDummy.scale.set(s, s, 1);
+          _shadowDummy.updateMatrix();
+          shMesh.setMatrixAt(i, _shadowDummy.matrix);
+        }
+      }
+    }
+
+    if (sbMesh) {
+      sbMesh.instanceMatrix.needsUpdate = true;
+      if (sbMesh.instanceColor) sbMesh.instanceColor.needsUpdate = true;
+    }
+    if (shMesh) shMesh.instanceMatrix.needsUpdate = true;
+
+    // 7. Update Burst Particles
+    const partPool = particlesRef.current;
+    const partMesh = particleInstRef.current;
+    if (partMesh) {
+      for (let i = 0; i < MAX_PARTICLES; i++) {
+        const p = partPool[i];
+        if (!p.active) {
+          _partDummy.position.set(0, -50, 0);
+          _partDummy.scale.setScalar(0.001);
+          _partDummy.updateMatrix();
+          partMesh.setMatrixAt(i, _partDummy.matrix);
+          continue;
+        }
+        p.life -= dt;
+        if (p.life <= 0) {
+          p.active = false;
+          _partDummy.position.set(0, -50, 0);
+          _partDummy.scale.setScalar(0.001);
+          _partDummy.updateMatrix();
+          partMesh.setMatrixAt(i, _partDummy.matrix);
+          continue;
+        }
+        p.vy -= 14 * dt;
+        p.x += p.vx * dt;
+        p.y = Math.max(0.05, p.y + p.vy * dt);
+        p.z += p.vz * dt;
+        const ratio = p.life / p.maxLife;
+        _partDummy.position.set(p.x, p.y, p.z);
+        _partDummy.scale.setScalar(p.scale * ratio);
+        _partDummy.updateMatrix();
+        partMesh.setMatrixAt(i, _partDummy.matrix);
+        partMesh.setColorAt(
+          i,
+          p.colorType === 1 ? _partIce : _partWhite,
+        );
+      }
+      partMesh.instanceMatrix.needsUpdate = true;
+      if (partMesh.instanceColor) partMesh.instanceColor.needsUpdate = true;
+    }
+
+    // 8. Third-Person Follow Camera + Smooth Damped Follow
+    const distPull =
+      aspect < 1 ? Math.min(1.5, 1 / Math.sqrt(Math.max(aspect, 0.45))) : 1;
+    const cX = getConfig('cameraX');
+    const cZ = getConfig('cameraZ') * distPull;
+    _camDesired.set(
+      player.pos.x + (cX * camCos + cZ * camSin),
+      player.pos.y + getConfig('cameraY') * distPull,
+      player.pos.z + (-cX * camSin + cZ * camCos),
+    );
+    camera.position.x = THREE.MathUtils.damp(camera.position.x, _camDesired.x, CAMERA_POS_DAMP, dt);
+    camera.position.y = THREE.MathUtils.damp(camera.position.y, _camDesired.y, CAMERA_POS_DAMP, dt);
+    camera.position.z = THREE.MathUtils.damp(camera.position.z, _camDesired.z, CAMERA_POS_DAMP, dt);
+    if (clk.shakeTimer > 0) {
+      clk.shakeTimer = Math.max(0, clk.shakeTimer - dt);
+      const shakeAngle = elapsed * 45;
+      camera.position.x += Math.sin(shakeAngle) * clk.shakeMag * 0.4;
+      camera.position.y += Math.cos(shakeAngle * 1.3) * clk.shakeMag * 0.35;
+    }
+    _camLookAt.copy(player.pos);
+    _camLookAt.y += PLAYER_EYE_HEIGHT;
+    _camCurrentLook.x = THREE.MathUtils.damp(_camCurrentLook.x, _camLookAt.x, CAMERA_LOOK_DAMP, dt);
+    _camCurrentLook.y = THREE.MathUtils.damp(_camCurrentLook.y, _camLookAt.y, CAMERA_LOOK_DAMP, dt);
+    _camCurrentLook.z = THREE.MathUtils.damp(_camCurrentLook.z, _camLookAt.z, CAMERA_LOOK_DAMP, dt);
+    camera.lookAt(_camCurrentLook);
+
+    // 9. Sync Score & HUD cleanly on discrete intervals or score changes
+    if (scoreChanged && player.score !== clk.lastPlayerScore) {
+      clk.lastPlayerScore = player.score;
+      setGameState((prev) => ({...prev, score: player.score}));
+    }
+    if (isOnline && multiplayerClient) {
+      stateSendAccumRef.current += dt;
+      if (stateSendAccumRef.current >= 0.05) {
+        stateSendAccumRef.current = 0;
+        multiplayerClient.sendPlayerState({
+          x: player.pos.x,
+          y: player.pos.y,
+          z: player.pos.z,
+          rotY: player.rotY,
+          vx: player.velX,
+          vz: player.velZ,
+        });
+      }
+    }
+
+    clk.hudSyncAccum += dt;
+    if (scoreChanged || netScoreChanged || clk.hudSyncAccum >= 0.2) {
+      clk.hudSyncAccum = 0;
+      emitHudSnapshot();
+    }
+  });
+
+  return (
+    <group>
+      <fog attach="fog" args={[getConfig('backgroundColor'), 48, 125]} />
+      <SnowBowlEnvironment paused={isPaused} />
+
+      {/* Competitors (Player + 1 to 3 AI rivals) */}
+      {fighterConfigs.map((cfg) => (
+        <FighterRigView
+          key={cfg.id}
+          fighterId={cfg.id}
+          name={cfg.name}
+          isPlayer={cfg.isPlayer}
+          color={cfg.color}
+          pantsColor={cfg.pantsColor}
+          skinColor={cfg.skinColor}
+          initialPos={SPAWN_CORNERS[cfg.spawnIndex] as [number, number, number]}
+          animState={animStates[cfg.id] ?? 'idle'}
+          showLabels={!isPaused}
+          onMountRefs={handleMountFighterRefs}
+          onMountHpBar={handleMountHpBar}
+          onMountRankEl={handleMountRankEl}
+          onMountNameEl={handleMountNameEl}
+          onMountLabelWrapEl={handleMountLabelWrapEl}
+        />
+      ))}
+
+      {/* Arena Power-Up Pedestals */}
+      {PICKUP_DEFS.map((pk, idx) => (
+        <group key={pk.id} position={pk.position}>
+          <mesh position={[0, 0.05, 0]} receiveShadow>
+            <cylinderGeometry args={[0.9, 1.05, 0.1, 16]} />
+            <meshStandardMaterial color="#fb7185" roughness={0.4} />
+          </mesh>
+          <group
+            ref={(el) => {
+              if (pickupsRef.current[idx]) {
+                pickupsRef.current[idx].groupRef = el;
+              }
+            }}
+            position={[0, 0.85, 0]}>
+            <mesh castShadow>
+              <cylinderGeometry args={[0.3, 0.25, 0.55, 12]} />
+              <meshStandardMaterial color="#e11d48" roughness={0.4} />
+            </mesh>
+            <mesh position={[0, 0.28, 0]}>
+              <cylinderGeometry args={[0.26, 0.26, 0.08, 12]} />
+              <meshStandardMaterial color="#78350f" roughness={0.8} />
+            </mesh>
+          </group>
+        </group>
+      ))}
+
+      {/* Pooled Snowball Projectiles */}
+      <instancedMesh
+        ref={snowballInstRef}
+        args={[undefined, undefined, MAX_SNOWBALLS]}
+        castShadow
+        frustumCulled={false}>
+        <sphereGeometry args={[1, 12, 10]} />
+        <meshStandardMaterial roughness={0.5} />
+      </instancedMesh>
+
+      {/* Pooled Airborne Snowball Ground Shadows */}
+      <instancedMesh
+        ref={shadowInstRef}
+        args={[undefined, undefined, MAX_SNOWBALLS]}
+        frustumCulled={false}>
+        <circleGeometry args={[1, 12]} />
+        <meshBasicMaterial color="#0f172a" transparent opacity={0.42} depthWrite={false} />
+      </instancedMesh>
+
+      {/* Pooled Snow Impact Burst Particles */}
+      <instancedMesh
+        ref={particleInstRef}
+        args={[undefined, undefined, MAX_PARTICLES]}
+        frustumCulled={false}>
+        <icosahedronGeometry args={[1, 0]} />
+        <meshStandardMaterial roughness={0.75} />
+      </instancedMesh>
+    </group>
+  );
+}
+
+/** Camera setup component — syncs CONFIG values to the R3F camera. */
+function CameraSetup(): null {
+  const {camera} = useThree();
+
+  useEffect(() => {
+    if (camera instanceof THREE.PerspectiveCamera) {
+      camera.fov = getConfig('fov');
+      camera.updateProjectionMatrix();
+    }
+  }, [camera]);
+
+  return null;
+}
+
+const sunFocus = new THREE.Vector3();
+const sunForward = new THREE.Vector3();
+const SUN_FOCUS_DISTANCE = 12;
+const SUN_OFFSET: readonly [number, number, number] = [14, 28, 16];
+const SUN_SHADOW_EXTENT = 30;
+
+function SunLight(): React.ReactElement {
+  const lightRef = useRef<THREE.DirectionalLight>(null);
+  const {camera} = useThree();
+
+  useFrame(() => {
+    const light = lightRef.current;
+    if (!light) return;
+
+    camera.getWorldDirection(sunForward);
+    sunFocus
+      .copy(camera.position)
+      .addScaledVector(sunForward, SUN_FOCUS_DISTANCE);
+    sunFocus.y = 0;
+
+    light.position.set(
+      sunFocus.x + SUN_OFFSET[0],
+      sunFocus.y + SUN_OFFSET[1],
+      sunFocus.z + SUN_OFFSET[2],
+    );
+    light.target.position.copy(sunFocus);
+    light.target.updateMatrixWorld();
+  });
+
+  return (
+    <directionalLight
+      ref={lightRef}
+      intensity={getConfig('sunIntensity')}
+      color={getConfig('sunColor')}
+      castShadow
+      shadow-mapSize={[1024, 1024]}
+      shadow-camera-near={0.5}
+      shadow-camera-far={90}
+      shadow-camera-left={-SUN_SHADOW_EXTENT}
+      shadow-camera-right={SUN_SHADOW_EXTENT}
+      shadow-camera-top={SUN_SHADOW_EXTENT}
+      shadow-camera-bottom={-SUN_SHADOW_EXTENT}
+      shadow-bias={-0.0005}
+      shadow-normalBias={0.02}
+    />
+  );
+}
+
+function canCreateWebGLContext(): boolean {
+  if (typeof document === 'undefined') return true;
+  try {
+    const probeCanvas = document.createElement('canvas');
+    probeCanvas.width = 1;
+    probeCanvas.height = 1;
+    const gl = probeCanvas.getContext('webgl2');
+    if (!gl) return false;
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    probeCanvas.width = 0;
+    probeCanvas.height = 0;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function WebGlUnavailableFallback(): React.ReactElement {
+  return (
+    <div
+      role="alert"
+      className="w-full h-full flex items-center justify-center bg-zinc-950 text-zinc-300 p-6 text-center text-sm">
+      3D graphics unavailable on this device or browser tab.
+    </div>
+  );
+}
+
+const WEBGL_CONTEXT_ERROR_RE = /webgl2? context/i;
+
+interface CanvasErrorBoundaryProps {
+  readonly children: React.ReactNode;
+}
+
+interface CanvasErrorBoundaryState {
+  readonly error: Error | null;
+}
+
+class CanvasErrorBoundary extends Component {
+  declare readonly props: CanvasErrorBoundaryProps;
+  state: CanvasErrorBoundaryState = {error: null};
+
+  static getDerivedStateFromError(error: Error): CanvasErrorBoundaryState {
+    return {error};
+  }
+
+  componentDidCatch(error: Error): void {
+    if (WEBGL_CONTEXT_ERROR_RE.test(error?.message ?? '')) {
+      console.error(error);
+    }
+  }
+
+  render(): React.ReactNode {
+    const {error} = this.state;
+    if (error) {
+      if (!WEBGL_CONTEXT_ERROR_RE.test(error.message ?? '')) {
+        throw error;
+      }
+      return <WebGlUnavailableFallback />;
+    }
+    return this.props.children;
+  }
+}
+
+export function Game({
+  gameState,
+  setGameState,
+  gameStateRef,
+  externalInputRef,
+  touchRef,
+  competitorCount,
+  isGameMenuOpen,
+  isHowToPlayOpen,
+  assistOn,
+  onHudUpdate,
+  multiplayerClient = null,
+  localSlotIndex = 0,
+  playerDisplayName = 'You',
+}: {
+  gameState: GameState;
+  setGameState: React.Dispatch<React.SetStateAction<GameState>>;
+  exitChat: (payload: Record<string, unknown>) => Promise<void>;
+  gameStateRef: React.MutableRefObject<GameState>;
+  externalInputRef?: React.MutableRefObject<InputSnapshot>;
+  touchRef: React.MutableRefObject<TouchState>;
+  competitorCount: number;
+  isGameMenuOpen: boolean;
+  isHowToPlayOpen: boolean;
+  assistOn: boolean;
+  onHudUpdate: (hud: MatchHudSnapshot) => void;
+  multiplayerClient?: MultiplayerClient | null;
+  localSlotIndex?: number;
+  playerDisplayName?: string;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useInput(containerRef, {enabled: true, externalInputRef});
+  const [webGlAvailable, setWebGlAvailable] = useState(canCreateWebGLContext);
+
+  const createGlRenderer = useCallback(
+    (defaultProps: Record<string, unknown> | HTMLCanvasElement) => {
+      try {
+        const params =
+          defaultProps instanceof HTMLCanvasElement
+            ? {canvas: defaultProps}
+            : defaultProps;
+        const renderer = new THREE.WebGLRenderer({
+          ...params,
+          antialias: true,
+        });
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 0.68;
+        return renderer;
+      } catch (err) {
+        console.error(err);
+        setWebGlAvailable(false);
+        return new Promise<never>(() => {});
+      }
+    },
+    [],
+  );
+
+  const isPhysicsPaused =
+    gameState.status !== 'PLAYING' || isGameMenuOpen || isHowToPlayOpen;
+
+  const initialSpawn =
+    SPAWN_CORNERS[multiplayerClient ? localSlotIndex : 0] ?? SPAWN_CORNERS[0];
+  const initYaw = Math.atan2(initialSpawn[0], initialSpawn[2]);
+  const initCamX = getConfig('cameraX');
+  const initCamZ = getConfig('cameraZ');
+  const initCamPos: [number, number, number] = [
+    initialSpawn[0] + (initCamX * Math.cos(initYaw) + initCamZ * Math.sin(initYaw)),
+    getConfig('cameraY'),
+    initialSpawn[2] + (-initCamX * Math.sin(initYaw) + initCamZ * Math.cos(initYaw)),
+  ];
+
+  return (
+    <div ref={containerRef} className="w-full h-full canvas-wrapper">
+      {webGlAvailable ? (
+        <CanvasErrorBoundary>
+          <Canvas
+            shadows
+            dpr={[1, 1.25]}
+            camera={{
+              fov: getConfig('fov'),
+              near: 0.1,
+              far: 1000,
+              position: initCamPos,
+            }}
+            gl={createGlRenderer}
+            scene={{
+              background: new THREE.Color(getConfig('backgroundColor')),
+            }}>
+            <Suspense fallback={null}>
+              <CameraSetup />
+
+              <ambientLight
+                color={getConfig('ambientColor')}
+                intensity={getConfig('ambientIntensity')}
+              />
+              <SunLight />
+              <hemisphereLight
+                color={getConfig('hemiSkyColor')}
+                groundColor={getConfig('hemiGroundColor')}
+                intensity={getConfig('hemiIntensity')}
+              />
+
+              <Physics
+                gravity={[0, getConfig('gravity'), 0]}
+                timeStep={1 / 60}
+                paused={isPhysicsPaused}
+                interpolate={true}>
+                <Scene
+                  gameState={gameState}
+                  setGameState={setGameState}
+                  inputRef={inputRef}
+                  touchRef={touchRef}
+                  gameStateRef={gameStateRef}
+                  competitorCount={competitorCount}
+                  isGameMenuOpen={isGameMenuOpen}
+                  isHowToPlayOpen={isHowToPlayOpen}
+                  assistOn={assistOn}
+                  onHudUpdate={onHudUpdate}
+                  multiplayerClient={multiplayerClient}
+                  localSlotIndex={localSlotIndex}
+                  playerDisplayName={playerDisplayName}
+                />
+              </Physics>
+
+              <EffectComposer>
+                <Bloom
+                  luminanceThreshold={1.8}
+                  luminanceSmoothing={0.85}
+                  intensity={0.22}
+                  mipmapBlur
+                />
+              </EffectComposer>
+            </Suspense>
+          </Canvas>
+        </CanvasErrorBoundary>
+      ) : (
+        <WebGlUnavailableFallback />
+      )}
+    </div>
+  );
+}

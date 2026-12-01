@@ -1,0 +1,86 @@
+{
+  "schema": [
+    {
+      "name": "matchDurationSec",
+      "type": "number",
+      "label": "Match Duration (s)",
+      "default": 300,
+      "min": 60,
+      "max": 600,
+      "step": 30
+    },
+    {
+      "name": "defaultCompetitors",
+      "type": "number",
+      "label": "Default Competitors",
+      "default": 4,
+      "min": 2,
+      "max": 4,
+      "step": 1
+    },
+    {
+      "name": "playerSpeed",
+      "type": "number",
+      "label": "Movement Speed",
+      "default": 6.2,
+      "min": 4,
+      "max": 15,
+      "step": 0.5
+    },
+    {
+      "name": "snowballSpeed",
+      "type": "number",
+      "label": "Snowball Speed",
+      "default": 20,
+      "min": 14,
+      "max": 42,
+      "step": 1
+    },
+    {
+      "name": "jumpSpeed",
+      "type": "number",
+      "label": "Jump Velocity",
+      "default": 9.2,
+      "min": 4,
+      "max": 14,
+      "step": 0.5
+    },
+    {
+      "name": "maxHealth",
+      "type": "number",
+      "label": "Max Health",
+      "default": 100,
+      "min": 50,
+      "max": 200,
+      "step": 10
+    },
+    {
+      "name": "hitPoints",
+      "type": "number",
+      "label": "Points Per Hit",
+      "default": 0,
+      "min": 0,
+      "max": 50,
+      "step": 5
+    },
+    {
+      "name": "koBonusPoints",
+      "type": "number",
+      "label": "Knockdown Bonus",
+      "default": 25,
+      "min": 10,
+      "max": 100,
+      "step": 5
+    }
+  ],
+  "values": {
+    "matchDurationSec": 300,
+    "defaultCompetitors": 4,
+    "playerSpeed": 6.2,
+    "snowballSpeed": 20,
+    "jumpSpeed": 9.2,
+    "maxHealth": 100,
+    "hitPoints": 0,
+    "koBonusPoints": 25
+  }
+}
