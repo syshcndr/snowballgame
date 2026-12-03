@@ -2678,8 +2678,15 @@ export function Game({
     initialSpawn[2] + (-initCamX * Math.sin(initYaw) + initCamZ * Math.cos(initYaw)),
   ];
 
+  const isAimCursorActive =
+    gameState.status === 'PLAYING' && !isGameMenuOpen && !isHowToPlayOpen;
+
   return (
-    <div ref={containerRef} className="w-full h-full canvas-wrapper">
+    <div
+      ref={containerRef}
+      className={`w-full h-full canvas-wrapper ${
+        isAimCursorActive ? 'snowball-aim-cursor' : ''
+      }`}>
       {webGlAvailable ? (
         <CanvasErrorBoundary>
           <Canvas
