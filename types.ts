@@ -51,6 +51,13 @@ export interface CompetitorStanding {
   hasSpeed: boolean;
 }
 
+/** Compact live kill/event feed entry. */
+export interface KillFeedItem {
+  id: number;
+  text: string;
+  tone: 'ko' | 'streak' | 'gift' | 'storm';
+}
+
 /** Live HUD snapshot emitted from the 3D arena on discrete events. */
 export interface MatchHudSnapshot {
   timeLeft: number;
@@ -58,9 +65,18 @@ export interface MatchHudSnapshot {
   playerHp: number;
   playerMaxHp: number;
   playerSpeedLeft: number;
+  playerTripleLeft?: number;
+  playerMegaLeft?: number;
+  playerStreak?: number;
+  playerAmmo?: number;
+  playerMaxAmmo?: number;
+  playerAmmoProgress?: number;
+  stormActive?: boolean;
+  inFrostStorm?: boolean;
   dashReadyRatio: number;
   leaderId: string;
   bannerText: string | null;
+  killFeed?: KillFeedItem[];
 }
 
 /** Snowball arena obstacle block definition. */

@@ -2,14 +2,19 @@
 /* eslint-disable */
 import {
   Check,
+  Coins,
   Copy,
+  Flame,
   Gamepad,
   Globe,
   Info,
+  Lock,
   LogOut,
   Pause,
   Play,
   RotateCw,
+  ShoppingBag,
+  Sparkles,
   Trophy,
   Users,
   Volume2,
@@ -17,9 +22,11 @@ import {
   Zap,
 } from 'lucide-react';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {CharacterPreview3D} from './components/CharacterPreview3D';
 import {getConfig, THEME} from './constants';
 import {Game} from './Game';
 import {createInitialInputSnapshot, type InputSnapshot} from './input';
+import {ARENA_CATALOG, type ArenaId} from './SnowBowlEnvironment';
 import {
   createTouchState,
   FloatingStick,
@@ -32,6 +39,7 @@ import type {CompetitorStanding, MatchHudSnapshot} from './types';
 import {formatTime, gameAudio} from './utils';
 import BackgroundMusic from './utils/BackgroundMusic';
 import {
+  addCrazyGamesJoinRoomListener,
   createCrazyGamesInviteLink,
   getCrazyGamesUsername,
   getInviteRoomId,
@@ -42,14 +50,26 @@ import {
   notifyCrazyGamesGameplayStart,
   notifyCrazyGamesGameplayStop,
   notifyCrazyGamesHappytime,
+  notifyCrazyGamesLoadingStart,
+  notifyCrazyGamesLoadingStop,
   showCrazyGamesInviteButton,
   updateCrazyGamesRoom,
 } from './utils/crazygames';
 import {GameState, MenuOverlay} from './utils/helper';
 import {
   MultiplayerClient,
+  prewarmMultiplayerServer,
   type RoomSessionInfo,
 } from './utils/multiplayerClient';
+import {
+  getOutfitById,
+  HAT_CATALOG,
+  type HatStyle,
+  loadPlayerProfile,
+  OUTFIT_CATALOG,
+  type PlayerProfile,
+  savePlayerProfile,
+} from './utils/progression';
 import {
   usePlayground,
   usePlaygroundGameLifecycle,
@@ -134,9 +154,112 @@ export default function App() {
   });
   const [roomCodeInput, setRoomCodeInput] = useState('');
   const [isConnecting, setIsConnecting] = useState(false);
+  const [connectStatus, setConnectStatus] = useState<string>('CONNECTING...');
   const [mpError, setMpError] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [mpToast, setMpToast] = useState<string | null>(null);
+  const [profile, setProfile] = useState<PlayerProfile>(loadPlayerProfile);
+  const [isLockerOpen, setIsLockerOpen] = useState(false);
+  const [mobileBoardExpanded, setMobileBoardExpanded] = useState(false);
+  const [isSmallViewport, setIsSmallViewport] = useState(() =>
+    typeof window !== 'undefined'
+      ? window.innerWidth < 640 || window.innerHeight < 520
+      : false,
+  );
+  useEffect(() => {
+    const onResize = () => {
+      setIsSmallViewport(window.innerWidth < 640 || window.innerHeight < 520);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  const isCompactHud = showTouchControls || isSmallViewport;
+  const [roundCoinsEarned, setRoundCoinsEarned] = useState(0);
+  const matchRewardedRef = useRef(false);
+  const [matchTimeMode, setMatchTimeMode] = useState<'2' | '5' | 'custom'>('2');
+  const [customMinutes, setCustomMinutes] = useState<number>(3);
+  const [selectedArena, setSelectedArena] = useState<ArenaId>('snow_bowl');
+
+  const selectedDurationSec =
+    matchTimeMode === '2'
+      ? 120
+      : matchTimeMode === '5'
+        ? 300
+        : Math.max(1, Math.min(15, Math.round(customMinutes || 3))) * 60;
+
+  const activeOutfit = getOutfitById(profile.equippedOutfit);
+  const playerOutfitProp = React.useMemo(
+    () => ({
+      color: activeOutfit.jacket,
+      pantsColor: activeOutfit.pants,
+      hat: profile.equippedHat,
+    }),
+    [activeOutfit.jacket, activeOutfit.pants, profile.equippedHat],
+  );
+
+  const handlePlayerKo = useCallback((streak: number) => {
+    const bonus = 15 + (streak >= 2 ? 10 : 0);
+    setRoundCoinsEarned((c) => c + bonus);
+    setProfile((prev) => {
+      const next: PlayerProfile = {
+        ...prev,
+        coins: prev.coins + bonus,
+        totalKos: prev.totalKos + 1,
+      };
+      savePlayerProfile(next);
+      return next;
+    });
+  }, []);
+
+  const handleBuyOrEquipOutfit = useCallback((outfitId: string, price: number) => {
+    gameAudio.playCrispClick();
+    setProfile((prev) => {
+      const owned = prev.ownedOutfits.includes(outfitId);
+      if (owned) {
+        const next = {...prev, equippedOutfit: outfitId};
+        savePlayerProfile(next);
+        return next;
+      }
+      if (prev.coins < price) {
+        gameAudio.playErrorBuzz();
+        return prev;
+      }
+      gameAudio.playPowerupChime();
+      const next: PlayerProfile = {
+        ...prev,
+        coins: prev.coins - price,
+        ownedOutfits: [...prev.ownedOutfits, outfitId],
+        equippedOutfit: outfitId,
+      };
+      savePlayerProfile(next);
+      return next;
+    });
+  }, []);
+
+  const handleBuyOrEquipHat = useCallback((hatId: HatStyle, price: number) => {
+    gameAudio.playCrispClick();
+    setProfile((prev) => {
+      const owned = prev.ownedHats.includes(hatId);
+      if (owned) {
+        const next = {...prev, equippedHat: hatId};
+        savePlayerProfile(next);
+        return next;
+      }
+      if (prev.coins < price) {
+        gameAudio.playErrorBuzz();
+        return prev;
+      }
+      gameAudio.playPowerupChime();
+      const next: PlayerProfile = {
+        ...prev,
+        coins: prev.coins - price,
+        ownedHats: [...prev.ownedHats, hatId],
+        equippedHat: hatId,
+      };
+      savePlayerProfile(next);
+      return next;
+    });
+  }, []);
   const [howToPlaySource, setHowToPlaySource] = useState<'START' | 'GAME_MENU'>(
     'START',
   );
@@ -254,7 +377,7 @@ export default function App() {
         document.activeElement.blur();
       }
       setHud({
-        timeLeft: getConfig('matchDurationSec'),
+        timeLeft: selectedDurationSec,
         standings: INITIAL_STANDINGS,
         playerHp: getConfig('maxHealth'),
         playerMaxHp: getConfig('maxHealth'),
@@ -268,7 +391,7 @@ export default function App() {
         status: 'PLAYING',
         level,
         score,
-        timer: getConfig('matchDurationSec'),
+        timer: selectedDurationSec,
       }));
       setGameKey((prev) => prev + 1);
 
@@ -276,7 +399,7 @@ export default function App() {
         sdk.startGame();
       }
     },
-    [sdk],
+    [sdk, selectedDurationSec],
   );
 
   const initGame = useCallback(() => {
@@ -322,7 +445,10 @@ export default function App() {
         // ignore
       }
       setIsConnecting(true);
+      setConnectStatus('CONNECTING...');
       setMpError(null);
+      setRoundCoinsEarned(0);
+      matchRewardedRef.current = false;
 
       try {
         if (mpClientRef.current) {
@@ -330,6 +456,7 @@ export default function App() {
           mpClientRef.current = null;
         }
         const client = new MultiplayerClient();
+        client.onStatus = (txt) => setConnectStatus(txt.toUpperCase());
         client.onRoomUpdate = (info, banner) => {
           setRoomSession(info);
           if (banner) {
@@ -352,10 +479,19 @@ export default function App() {
           name: finalName,
           roomId: overrideRoomId ?? roomCodeInput.trim().toUpperCase(),
           isPrivate: mode === 'create_room',
+          durationSec: selectedDurationSec,
+          arenaId: selectedArena,
+          outfit: playerOutfitProp,
         });
 
         mpClientRef.current = client;
         setRoomSession(info);
+        if (
+          info.arenaId &&
+          ARENA_CATALOG.some((a) => a.id === info.arenaId)
+        ) {
+          setSelectedArena(info.arenaId as ArenaId);
+        }
         setCompetitorCount(4);
         setIsGameMenuOpen(false);
         setIsHowToPlayOpen(false);
@@ -375,7 +511,14 @@ export default function App() {
         setIsConnecting(false);
       }
     },
-    [isConnecting, playerName, roomCodeInput],
+    [
+      isConnecting,
+      playerName,
+      roomCodeInput,
+      selectedDurationSec,
+      selectedArena,
+      playerOutfitProp,
+    ],
   );
 
   const handleCopyInviteLink = useCallback(async () => {
@@ -398,16 +541,30 @@ export default function App() {
     cgBootedRef.current = true;
 
     let cancelled = false;
+    let removeJoinListener: (() => void) | null = null;
+    // Wake up Render multiplayer server in the background immediately on load
+    prewarmMultiplayerServer();
     (async () => {
       await initCrazyGamesSdk();
       if (cancelled) return;
 
+      // Refresh profile from CrazyGames Data SDK once initialized
+      setProfile(loadPlayerProfile());
+
+      notifyCrazyGamesLoadingStart();
       const cgName = await getCrazyGamesUsername();
       if (cancelled) return;
       const effectiveName = cgName || playerName;
       if (cgName) {
         setPlayerName(cgName);
       }
+
+      // Register CrazyGames live Join Room listener (friends joining mid-session)
+      removeJoinListener = addCrazyGamesJoinRoomListener((roomId) => {
+        void joinOnlineMatch('join_room', roomId, effectiveName);
+      });
+
+      notifyCrazyGamesLoadingStop();
 
       const inviteRoomId = getInviteRoomId();
       if (inviteRoomId) {
@@ -421,6 +578,7 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      removeJoinListener?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -455,6 +613,25 @@ export default function App() {
     }
     if (gameState.status === 'VICTORY') {
       notifyCrazyGamesHappytime();
+    }
+    if (
+      (gameState.status === 'VICTORY' || gameState.status === 'GAME_OVER') &&
+      !matchRewardedRef.current
+    ) {
+      matchRewardedRef.current = true;
+      const finishCoins = gameState.status === 'VICTORY' ? 50 : 20;
+      setRoundCoinsEarned((c) => c + finishCoins);
+      setProfile((prev) => {
+        const next: PlayerProfile = {
+          ...prev,
+          coins: prev.coins + finishCoins,
+          wins: prev.wins + (gameState.status === 'VICTORY' ? 1 : 0),
+        };
+        savePlayerProfile(next);
+        return next;
+      });
+    } else if (gameState.status === 'PLAYING') {
+      matchRewardedRef.current = false;
     }
   }, [gameState.status, isGameMenuOpen, isHowToPlayOpen]);
 
@@ -503,45 +680,40 @@ export default function App() {
         volume={getConfig('defaultMusicVolume')}
       />
 
-      {/* Compact Single-Row/Two-Row Top HUD Header (<=56px landscape, 0px overflow at 360px) */}
+      {/* Compact Top HUD Header (Ultra-Slim on Portrait & Landscape Mobile) */}
       {gameState.status === 'PLAYING' && (
-        <header className="w-full max-w-full overflow-x-hidden flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 px-2 sm:px-3 py-1.5 bg-slate-950/90 border-b border-sky-400/25 z-20 shrink-0">
-          {/* Left HUD Readouts & Live 4-Player Leaderboard Strip */}
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
-            {/* 5-Min Countdown Timer */}
-            <div
-              className={`flex items-center gap-1 px-2 py-0.5 rounded-lg border text-xs font-bold whitespace-nowrap ${
-                isTimerUrgent
-                  ? 'bg-red-950/90 border-red-400 text-red-200 animate-pulse'
-                  : 'bg-slate-900/90 border-sky-400/40 text-sky-200'
-              }`}>
-              <span className="max-[400px]:hidden text-slate-400 text-[10px]">
-                TIME
-              </span>
-              <span className="tabular-nums">{formatTime(hud.timeLeft)}</span>
-            </div>
-
-            {/* Player HP Pill */}
-            <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-slate-900/90 border border-sky-400/30 text-[11px] font-bold whitespace-nowrap">
-              <span className="text-sky-300">HP</span>
-              <div className="w-12 sm:w-16 h-2 rounded-full bg-slate-800 overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-100 ${
-                    hud.playerHp <= hud.playerMaxHp * 0.3
-                      ? 'bg-red-500'
-                      : hud.playerHp <= hud.playerMaxHp * 0.6
-                        ? 'bg-amber-400'
-                        : 'bg-sky-400'
-                  }`}
-                  style={{
-                    width: `${Math.max(0, Math.min(100, (hud.playerHp / Math.max(1, hud.playerMaxHp)) * 100))}%`,
-                  }}
-                />
+        <header
+          className={`relative w-full max-w-full overflow-x-hidden flex items-center justify-between bg-slate-950/80 border-b border-sky-400/20 z-20 shrink-0 ${
+            isCompactHud
+              ? 'gap-1.5 px-2 py-1 min-h-[34px]'
+              : 'gap-2 px-3 py-1.5 min-h-[48px]'
+          }`}>
+          {/* Left HUD: Active Power-Ups & Online Room Badge */}
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1 pr-24 sm:pr-32">
+            {/* Active Power-Up & Storm Pills */}
+            {(hud.playerTripleLeft ?? 0) > 0 && (
+              <div className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-950/90 border border-cyan-400/70 text-cyan-200 text-[11px] font-black whitespace-nowrap">
+                <Sparkles size={11} />
+                <span>TRIPLE {Math.ceil(hud.playerTripleLeft ?? 0)}s</span>
               </div>
-              <span className="tabular-nums text-[10px] text-slate-200 max-[420px]:hidden">
-                {hud.playerHp}
-              </span>
-            </div>
+            )}
+            {(hud.playerMegaLeft ?? 0) > 0 && (
+              <div className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-950/90 border border-purple-400/70 text-purple-200 text-[11px] font-black whitespace-nowrap">
+                <Zap size={11} />
+                <span>MEGA {Math.ceil(hud.playerMegaLeft ?? 0)}s</span>
+              </div>
+            )}
+            {(hud.playerStreak ?? 0) >= 2 && (
+              <div className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-950/90 border border-amber-400/70 text-amber-200 text-[11px] font-black whitespace-nowrap">
+                <Flame size={11} />
+                <span>{hud.playerStreak}x</span>
+              </div>
+            )}
+            {hud.stormActive && (
+              <div className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-950/90 border border-sky-400 text-sky-200 text-[11px] font-black whitespace-nowrap animate-pulse">
+                <span>❄️ STORM</span>
+              </div>
+            )}
 
             {/* Online Room Badge & CrazyGames Invite Link Button */}
             {roomSession && (
@@ -566,6 +738,22 @@ export default function App() {
             )}
           </div>
 
+          {/* Prominent Top-Center Countdown Timer */}
+          <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 flex items-center justify-center">
+            <div
+              className={`flex items-center gap-1.5 font-black tracking-wider whitespace-nowrap shadow-lg ${
+                isCompactHud
+                  ? 'px-2.5 py-0.5 rounded-lg border text-sm'
+                  : 'px-4 py-1 rounded-xl border-2 text-xl'
+              } ${
+                isTimerUrgent
+                  ? 'bg-red-950/95 border-red-400 text-red-100 animate-pulse'
+                  : 'bg-slate-900/95 border-sky-400/50 text-sky-100'
+              }`}>
+              <span className="tabular-nums">{formatTime(hud.timeLeft)}</span>
+            </div>
+          </div>
+
           {/* Exclusively Reserved Top-Right Menu Trigger */}
           <button
             type="button"
@@ -575,9 +763,13 @@ export default function App() {
               gameAudio.playCrispClick();
               setIsGameMenuOpen(true);
             }}
-            className="shrink-0 min-h-[38px] px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 active:bg-slate-600 border border-sky-300/40 text-sky-100 font-bold text-xs flex items-center gap-1.5 transition-colors">
-            <Pause size={14} />
-            <span>Menu</span>
+            className={`shrink-0 rounded-lg bg-slate-800/90 hover:bg-slate-700 active:bg-slate-600 border border-sky-300/40 text-sky-100 font-bold flex items-center transition-colors ${
+              isCompactHud
+                ? 'min-h-[28px] px-2 py-0.5 text-[11px] gap-1'
+                : 'min-h-[38px] px-3 py-1 text-xs gap-1.5'
+            }`}>
+            <Pause size={isCompactHud ? 12 : 14} />
+            {!isCompactHud && <span>Menu</span>}
           </button>
         </header>
       )}
@@ -600,44 +792,262 @@ export default function App() {
           multiplayerClient={mpClientRef.current}
           localSlotIndex={roomSession?.slotIndex ?? 0}
           playerDisplayName={playerName}
+          playerOutfit={playerOutfitProp}
+          matchDurationSec={selectedDurationSec}
+          arenaId={selectedArena}
+          onPlayerKo={handlePlayerKo}
         />
 
-        {/* Top-Left Vertical Leaderboard Box */}
+        {/* Top-Left Vertical Leaderboard + HP + Snowball Box (Ultra-Minimal on Portrait & Landscape Mobile) */}
         {gameState.status === 'PLAYING' &&
           !isGameMenuOpen &&
           !isHowToPlayOpen && (
-            <div className="absolute top-3 left-3 z-20 pointer-events-none w-44 sm:w-48 rounded-xl bg-slate-950/80 backdrop-blur-sm border border-sky-400/35 p-2 shadow-xl">
-              <div className="flex items-center gap-1.5 px-1 pb-1.5 mb-1 border-b border-sky-400/20 text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
-                <Trophy size={12} className="text-amber-300 shrink-0" />
-                <span>Leaderboard</span>
-              </div>
-              <div className="flex flex-col gap-1">
-                {hud.standings.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className={`flex items-center justify-between gap-2 px-2 py-1 rounded-lg border text-xs font-bold ${
-                      entry.isLeader
-                        ? 'bg-amber-500/20 border-amber-400/70 text-amber-200'
-                        : entry.isPlayer
-                          ? 'bg-blue-600/30 border-blue-400/60 text-white'
-                          : 'bg-slate-900/75 border-slate-700/80 text-slate-300'
-                    }`}>
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="w-5 text-[11px] opacity-85 shrink-0">
-                        #{entry.rank}
+            <div
+              className={`absolute z-20 pointer-events-none flex flex-col ${
+                isCompactHud
+                  ? 'top-1.5 left-1.5 w-28 gap-1'
+                  : 'top-3 left-3 w-48 gap-2'
+              }`}>
+              {/* Leaderboard Card (Tap to expand/collapse on mobile; always open on desktop) */}
+              <div
+                className={`w-full border shadow-lg ${
+                  isCompactHud
+                    ? 'rounded-lg bg-slate-950/45 backdrop-blur-[2px] border-sky-400/25 p-1'
+                    : 'rounded-xl bg-slate-950/80 backdrop-blur-sm border-sky-400/35 p-2'
+                }`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isCompactHud) setMobileBoardExpanded((v) => !v);
+                  }}
+                  className={`w-full flex items-center justify-between gap-1 font-extrabold uppercase tracking-wider text-sky-200 ${
+                    isCompactHud
+                      ? 'pointer-events-auto px-0.5 text-[9px]'
+                      : 'pointer-events-none px-1 pb-1.5 mb-1 border-b border-sky-400/20 text-[10px]'
+                  }`}>
+                  <span className="flex items-center gap-1 min-w-0">
+                    <Trophy
+                      size={isCompactHud ? 10 : 12}
+                      className="text-amber-300 shrink-0"
+                    />
+                    {isCompactHud ? (
+                      <span className="truncate text-white">
+                        #{playerStanding?.rank ?? 1}{' '}
+                        {playerStanding?.score ?? 0}pts
                       </span>
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{backgroundColor: entry.color}}
-                      />
-                      <span className="truncate">{entry.name}</span>
-                    </div>
-                    <span className="tabular-nums text-white shrink-0">
-                      {entry.score}
+                    ) : (
+                      <span>Leaderboard</span>
+                    )}
+                  </span>
+                  {isCompactHud && (
+                    <span className="text-[8px] text-sky-300 shrink-0">
+                      {mobileBoardExpanded ? '▲' : '▼'}
+                    </span>
+                  )}
+                </button>
+                {(!isCompactHud || mobileBoardExpanded) && (
+                  <div
+                    className={`flex flex-col ${
+                      isCompactHud ? 'mt-1 gap-0.5' : 'gap-1'
+                    }`}>
+                    {hud.standings.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className={`flex items-center justify-between border font-bold ${
+                          isCompactHud
+                            ? 'gap-1 px-1 py-0.5 rounded-md text-[9px]'
+                            : 'gap-2 px-2 py-1 rounded-lg text-xs'
+                        } ${
+                          entry.isLeader
+                            ? 'bg-amber-500/20 border-amber-400/70 text-amber-200'
+                            : entry.isPlayer
+                              ? 'bg-blue-600/30 border-blue-400/60 text-white'
+                              : 'bg-slate-900/65 border-slate-700/70 text-slate-300'
+                        }`}>
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span
+                            className={`opacity-85 shrink-0 ${
+                              isCompactHud ? 'w-3.5 text-[8px]' : 'w-5 text-[11px]'
+                            }`}>
+                            #{entry.rank}
+                          </span>
+                          <span
+                            className={`rounded-full shrink-0 ${
+                              isCompactHud ? 'w-1.5 h-1.5' : 'w-2 h-2'
+                            }`}
+                            style={{backgroundColor: entry.color}}
+                          />
+                          <span className="truncate">{entry.name}</span>
+                        </div>
+                        <span className="tabular-nums text-white shrink-0">
+                          {entry.score}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Player HP + Snowball Ammo & Reload Box */}
+              <div
+                className={`w-full border shadow-lg transition-colors flex flex-col ${
+                  isCompactHud
+                    ? 'rounded-lg backdrop-blur-[2px] p-1 gap-1'
+                    : 'rounded-xl backdrop-blur-sm p-2 gap-2'
+                } ${
+                  (hud.playerAmmo ?? 5) === 0
+                    ? isCompactHud
+                      ? 'bg-amber-950/65 border-amber-400/60 text-amber-200'
+                      : 'bg-amber-950/85 border-amber-400/70 text-amber-200'
+                    : isCompactHud
+                      ? 'bg-slate-950/45 border-sky-400/25 text-sky-100'
+                      : 'bg-slate-950/80 border-sky-400/35 text-sky-100'
+                }`}>
+                {/* HP Bar */}
+                <div>
+                  <div
+                    className={`flex items-center justify-between font-extrabold uppercase tracking-wider ${
+                      isCompactHud ? 'text-[8px] mb-0.5' : 'text-[10px] mb-1'
+                    }`}>
+                    <span className="text-sky-200">❤️ HP</span>
+                    <span className="tabular-nums text-white">
+                      {hud.playerHp}
+                      {!isCompactHud && `/${hud.playerMaxHp}`}
                     </span>
                   </div>
-                ))}
+                  <div
+                    className={`w-full rounded-full bg-slate-900/80 overflow-hidden border border-slate-700/60 ${
+                      isCompactHud ? 'h-1.5' : 'h-2.5'
+                    }`}>
+                    <div
+                      className={`h-full transition-all duration-100 ${
+                        hud.playerHp <= hud.playerMaxHp * 0.3
+                          ? 'bg-red-500'
+                          : hud.playerHp <= hud.playerMaxHp * 0.6
+                            ? 'bg-amber-400'
+                            : 'bg-sky-400'
+                      }`}
+                      style={{
+                        width: `${Math.max(0, Math.min(100, (hud.playerHp / Math.max(1, hud.playerMaxHp)) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Snowball Ammo & Reload */}
+                <div
+                  className={`border-t border-sky-400/15 ${
+                    isCompactHud ? 'pt-0.5' : 'pt-1.5'
+                  }`}>
+                  <div
+                    className={`flex items-center justify-between font-extrabold uppercase tracking-wider ${
+                      isCompactHud ? 'text-[8px] mb-0.5' : 'text-[10px] mb-1.5'
+                    }`}>
+                    <span className="text-sky-200">
+                      {isCompactHud ? '❄️' : '❄️ Snowballs'}
+                    </span>
+                    <span className="tabular-nums text-white">
+                      {hud.playerAmmo ?? 5}/{hud.playerMaxAmmo ?? 5}
+                    </span>
+                  </div>
+                  <div
+                    className={`flex items-center justify-between ${
+                      isCompactHud ? 'gap-1' : 'gap-1.5'
+                    }`}>
+                    {Array.from({length: hud.playerMaxAmmo ?? 5}).map((_, i) => {
+                      const ammo = hud.playerAmmo ?? 5;
+                      const filled = i < ammo;
+                      const recharging = i === ammo;
+                      return (
+                        <div
+                          key={i}
+                          className={`flex-1 rounded-full border transition-all ${
+                            isCompactHud ? 'h-1.5' : 'h-2.5'
+                          } ${
+                            filled
+                              ? 'bg-white border-sky-200 shadow-[0_0_5px_rgba(125,211,252,0.85)]'
+                              : recharging
+                                ? 'bg-sky-400/30 border-sky-400/80 animate-pulse'
+                                : 'bg-slate-900/75 border-slate-700'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                  {(hud.playerAmmo ?? 5) < (hud.playerMaxAmmo ?? 5) && (
+                    <div
+                      className={`w-full rounded-full bg-slate-900/80 overflow-hidden ${
+                        isCompactHud ? 'h-1 mt-1' : 'h-1.5 mt-1.5'
+                      }`}>
+                      <div
+                        className="h-full bg-sky-300 transition-all duration-100"
+                        style={{
+                          width: `${Math.round((hud.playerAmmoProgress ?? 0) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
+            </div>
+          )}
+
+        {/* Top-Right Live Kill & Event Feed (Compact 2-item on Portrait & Landscape Mobile) */}
+        {gameState.status === 'PLAYING' &&
+          !isGameMenuOpen &&
+          !isHowToPlayOpen &&
+          (hud.killFeed?.length ?? 0) > 0 && (
+            <div
+              className={`absolute z-20 pointer-events-none flex flex-col items-end ${
+                isCompactHud
+                  ? 'top-1.5 right-1.5 gap-0.5 max-w-[155px]'
+                  : 'top-3 right-3 gap-1 max-w-[260px]'
+              }`}>
+              {(isCompactHud ? hud.killFeed?.slice(0, 2) : hud.killFeed)?.map(
+                (item) => (
+                  <div
+                    key={item.id}
+                    className={`border font-bold shadow-md truncate max-w-full ${
+                      isCompactHud
+                        ? 'px-1.5 py-0.5 rounded-md text-[9px] backdrop-blur-[2px]'
+                        : 'px-2.5 py-1 rounded-lg text-[11px] backdrop-blur-sm'
+                    } ${
+                      item.tone === 'streak'
+                        ? isCompactHud
+                          ? 'bg-amber-950/65 border-amber-400/60 text-amber-200'
+                          : 'bg-amber-950/85 border-amber-400/70 text-amber-200'
+                        : isCompactHud
+                          ? 'bg-slate-950/55 border-slate-700/60 text-slate-100'
+                          : 'bg-slate-950/80 border-slate-700/80 text-slate-100'
+                    }`}>
+                    {item.text}
+                  </div>
+                ),
+              )}
+            </div>
+          )}
+
+        {/* Frost Storm Screen Vignette & Damage Warning (when outside safe circle) */}
+        {gameState.status === 'PLAYING' &&
+          !isGameMenuOpen &&
+          !isHowToPlayOpen && (
+            <div
+              className={`absolute inset-0 pointer-events-none z-15 transition-opacity duration-300 ${
+                hud.inFrostStorm ? 'opacity-100' : 'opacity-0'
+              }`}
+              style={{
+                background:
+                  'radial-gradient(circle at 50% 50%, rgba(56,189,248,0) 46%, rgba(14,165,233,0.38) 78%, rgba(224,242,254,0.78) 100%)',
+                boxShadow:
+                  'inset 0 0 70px 18px rgba(186,230,253,0.75), inset 0 0 24px 6px rgba(255,255,255,0.65)',
+              }}>
+              {hud.inFrostStorm && (
+                <div className="absolute inset-x-0 top-16 flex justify-center px-4">
+                  <div className="px-4 py-1.5 rounded-full bg-sky-950/90 border-2 border-cyan-300 text-cyan-100 font-black text-xs sm:text-sm tracking-wide shadow-[0_0_20px_rgba(56,189,248,0.7)] animate-pulse">
+                    🥶 TAKING FROST DAMAGE! GET INSIDE THE CIRCLE!
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -705,155 +1115,458 @@ export default function App() {
           )}
       </div>
 
-      {/* START OVERLAY */}
+      {/* START OVERLAY (Main Card + Live 3D Locker Side-by-Side; Ultra-Compact on Mobile) */}
       {gameState.status === 'START' && !autoStartPending && (
-        <MenuOverlay tone="neutral" zIndex={40}>
-          <div className="w-full max-w-md max-h-[calc(100dvh-16px)] overflow-y-auto flex flex-col items-center bg-slate-900/95 border-2 border-sky-400/50 rounded-2xl p-5 [@media(max-height:450px)]:p-3 gap-3 [@media(max-height:450px)]:gap-1.5 shadow-2xl">
-            <div className="flex items-center gap-2 text-amber-300 [@media(max-height:450px)]:hidden">
-              <Trophy size={22} />
-              <span className="text-xs font-bold uppercase tracking-widest text-sky-300">
-                5-Minute Snow Bowl Arena
-              </span>
-            </div>
-
-            <h1 className="text-3xl sm:text-4xl [@media(max-height:450px)]:text-2xl leading-tight font-black text-sky-300 text-center">
-              {getConfig('title')}
-            </h1>
-
-            <p className="text-slate-200 text-xs sm:text-sm text-center line-clamp-2">
-              Hurl snowballs, eliminate rivals for +25 pts, and hold the #1
-              crown when the 5-minute clock hits 0:00!
-            </p>
-
-            {/* Player Name Input */}
-            <div className="w-full flex items-center gap-2">
-              <label
-                htmlFor="player-name-input"
-                className="text-[11px] font-bold uppercase tracking-wider text-sky-200 shrink-0">
-                Name
-              </label>
-              <input
-                id="player-name-input"
-                type="text"
-                maxLength={16}
-                value={playerName}
-                onChange={(e) => setPlayerName(e.target.value)}
-                placeholder="Your nickname"
-                className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-slate-950 border border-sky-400/40 text-white text-sm font-bold focus:outline-none focus:border-amber-400"
-              />
-            </div>
-
-            {mpError && (
-              <div className="w-full px-3 py-2 rounded-lg bg-red-950/90 border border-red-400/60 text-red-200 text-xs font-semibold text-center">
-                {mpError}
+        <div
+          className={`fixed inset-0 z-40 flex items-center justify-center bg-slate-950/30 backdrop-blur-[2px] overflow-y-auto ${
+            isCompactHud ? 'p-1.5' : 'p-3'
+          }`}>
+          <div
+            className={`w-full max-h-[calc(100dvh-10px)] overflow-y-auto flex items-stretch justify-center ${
+              isCompactHud
+                ? 'max-w-sm flex-col gap-2'
+                : 'max-w-3xl flex-row gap-3'
+            }`}>
+            {/* Left Panel: Main Match Setup */}
+            <div
+              className={`w-full flex flex-col items-center bg-slate-900/90 backdrop-blur-md border-2 border-sky-400/50 shadow-2xl ${
+                isCompactHud
+                  ? 'rounded-xl p-2.5 gap-1.5'
+                  : 'md:w-[54%] rounded-2xl p-5 gap-2.5'
+              }`}>
+              <div className="w-full flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-amber-300">
+                  <Trophy size={isCompactHud ? 13 : 16} />
+                  <span
+                    className={`font-bold uppercase tracking-wider text-sky-300 ${
+                      isCompactHud ? 'text-[10px]' : 'text-[11px]'
+                    }`}>
+                    Snow Bowl Arena
+                  </span>
+                </div>
+                <div
+                  className={`flex items-center gap-1 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 font-black ${
+                    isCompactHud
+                      ? 'px-2 py-0.5 text-[10px]'
+                      : 'px-2.5 py-0.5 text-xs'
+                  }`}>
+                  <Coins size={isCompactHud ? 11 : 13} className="text-amber-300" />
+                  <span className="tabular-nums">{profile.coins}</span>
+                </div>
               </div>
-            )}
 
-            {/* Primary Online Multiplayer CTAs */}
-            <div className="w-full flex flex-col gap-2">
-              <button
-                type="button"
-                disabled={isConnecting}
-                onClick={() => {
-                  gameAudio.playConfirmSelect();
-                  void joinOnlineMatch('quick_join');
-                }}
-                autoFocus
-                data-testid="quick-play-button"
-                className="w-full min-h-[46px] bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 px-4 py-2 rounded-xl font-black text-base transition-colors flex items-center justify-center gap-2 shadow-lg">
-                <Globe size={18} />
-                <span>
-                  {isConnecting ? 'CONNECTING...' : 'QUICK PLAY (ONLINE)'}
+              <h1
+                className={`leading-tight font-black text-sky-300 text-center ${
+                  isCompactHud ? 'text-xl' : 'text-3xl sm:text-4xl'
+                }`}>
+                {getConfig('title')}
+              </h1>
+
+              {!isCompactHud && (
+                <p className="text-slate-200 text-xs sm:text-sm text-center line-clamp-2">
+                  Hurl snowballs, eliminate rivals for +25 pts, and hold the #1
+                  crown when the clock hits 0:00!
+                </p>
+              )}
+
+              {/* Player Name Input */}
+              <div className="w-full flex items-center gap-1.5">
+                <label
+                  htmlFor="player-name-input"
+                  className={`font-bold uppercase tracking-wider text-sky-200 shrink-0 ${
+                    isCompactHud ? 'text-[10px] w-12' : 'text-[11px] w-14'
+                  }`}>
+                  Name
+                </label>
+                <input
+                  id="player-name-input"
+                  type="text"
+                  maxLength={16}
+                  value={playerName}
+                  onChange={(e) => setPlayerName(e.target.value)}
+                  placeholder="Your nickname"
+                  className={`flex-1 min-w-0 rounded-lg bg-slate-950 border border-sky-400/40 text-white font-bold focus:outline-none focus:border-amber-400 ${
+                    isCompactHud ? 'px-2 py-1 text-xs' : 'px-3 py-1.5 text-sm'
+                  }`}
+                />
+              </div>
+
+              {/* Match Duration Selector: Quick 2 Min / 5 Min / Custom */}
+              <div className="w-full flex items-center justify-between gap-1.5">
+                <span
+                  className={`font-bold uppercase tracking-wider text-sky-200 shrink-0 ${
+                    isCompactHud ? 'text-[10px] w-12' : 'text-[11px] w-14'
+                  }`}>
+                  Time
                 </span>
-              </button>
+                <div className="flex items-center gap-1 flex-1 justify-end">
+                  {(
+                    [
+                      {id: '2', label: '2 Min'},
+                      {id: '5', label: '5 Min'},
+                      {id: 'custom', label: 'Custom'},
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        gameAudio.playCrispClick();
+                        setMatchTimeMode(opt.id);
+                      }}
+                      className={`rounded-lg font-bold border transition-colors ${
+                        isCompactHud
+                          ? 'px-2 py-0.5 text-[10px]'
+                          : 'px-2.5 py-1 text-[11px]'
+                      } ${
+                        matchTimeMode === opt.id
+                          ? 'bg-sky-500 border-sky-200 text-slate-950'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                      }`}>
+                      {opt.label}
+                    </button>
+                  ))}
+                  {matchTimeMode === 'custom' && (
+                    <div className="flex items-center gap-1 ml-0.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={15}
+                        value={customMinutes}
+                        onChange={(e) =>
+                          setCustomMinutes(
+                            Math.max(
+                              1,
+                              Math.min(15, Number(e.target.value) || 1),
+                            ),
+                          )
+                        }
+                        aria-label="Custom match minutes"
+                        className="w-10 px-1 py-0.5 rounded-lg bg-slate-950 border border-sky-400/50 text-white text-[11px] font-bold text-center tabular-nums focus:outline-none focus:border-amber-400"
+                      />
+                      <span className="text-[10px] text-slate-300 font-bold">
+                        m
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
 
-              <div className="w-full grid grid-cols-2 gap-2">
+              {/* Players Count Selector (Directly Below Time) */}
+              <div className="w-full flex items-center justify-between gap-1.5">
+                <span
+                  className={`font-bold uppercase tracking-wider text-sky-200 shrink-0 ${
+                    isCompactHud ? 'text-[10px] w-12' : 'text-[11px] w-14'
+                  }`}>
+                  Players
+                </span>
+                <div className="flex items-center gap-1 flex-1 justify-end">
+                  {[2, 3, 4].map((count) => (
+                    <button
+                      key={count}
+                      type="button"
+                      onClick={() => {
+                        gameAudio.playCrispClick();
+                        setCompetitorCount(count);
+                      }}
+                      className={`rounded-lg font-bold border transition-colors ${
+                        isCompactHud
+                          ? 'px-2.5 py-0.5 text-[10px]'
+                          : 'px-3 py-1 text-[11px]'
+                      } ${
+                        competitorCount === count
+                          ? 'bg-sky-500 border-sky-200 text-slate-950'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                      }`}>
+                      {count}P
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Arena Selector (6 Maps, Live 3D Preview Behind Card) */}
+              <div className="w-full flex flex-col gap-1">
+                <span
+                  className={`font-bold uppercase tracking-wider text-sky-200 ${
+                    isCompactHud ? 'text-[10px]' : 'text-[11px]'
+                  }`}>
+                  Arena
+                </span>
+                <div className="w-full grid grid-cols-3 gap-1">
+                  {ARENA_CATALOG.map((arena) => (
+                    <button
+                      key={arena.id}
+                      type="button"
+                      title={arena.tagline}
+                      onClick={() => {
+                        gameAudio.playCrispClick();
+                        setSelectedArena(arena.id);
+                      }}
+                      className={`rounded-lg font-bold border transition-colors truncate ${
+                        isCompactHud
+                          ? 'px-1.5 py-0.5 text-[10px]'
+                          : 'px-2 py-1 text-[11px]'
+                      } ${
+                        selectedArena === arena.id
+                          ? 'bg-sky-500 border-sky-200 text-slate-950'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                      }`}>
+                      {arena.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {mpError && (
+                <div className="w-full px-2.5 py-1.5 rounded-lg bg-red-950/90 border border-red-400/60 text-red-200 text-[11px] font-semibold text-center">
+                  {mpError}
+                </div>
+              )}
+
+              {/* Primary Online Multiplayer CTAs */}
+              <div className="w-full flex flex-col gap-1.5 pt-0.5">
                 <button
                   type="button"
                   disabled={isConnecting}
                   onClick={() => {
                     gameAudio.playConfirmSelect();
-                    void joinOnlineMatch('create_room');
+                    void joinOnlineMatch('quick_join');
                   }}
-                  data-testid="play-friends-button"
-                  className="min-h-[42px] bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 px-3 py-2 rounded-xl font-black text-xs sm:text-sm transition-colors flex items-center justify-center gap-1.5 shadow">
-                  <Users size={16} />
-                  <span>Play w/ Friends</span>
+                  autoFocus
+                  data-testid="quick-play-button"
+                  className={`w-full bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 rounded-xl font-black transition-colors flex items-center justify-center gap-1.5 shadow-lg ${
+                    isCompactHud
+                      ? 'min-h-[36px] px-3 py-1.5 text-xs'
+                      : 'min-h-[46px] px-4 py-2 text-base'
+                  }`}>
+                  <Globe size={isCompactHud ? 15 : 18} />
+                  <span>
+                    {isConnecting ? connectStatus : 'QUICK PLAY (ONLINE)'}
+                  </span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMpError(null);
-                    initGame();
-                  }}
-                  data-testid="start-button"
-                  className="min-h-[42px] bg-slate-800 hover:bg-slate-700 border border-sky-400/40 text-sky-100 px-3 py-2 rounded-xl font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-1.5">
-                  <Play size={16} />
-                  <span>Solo ({competitorCount}P)</span>
-                </button>
-              </div>
-
-              {/* Join Room by Code */}
-              <div className="w-full flex items-center gap-2">
-                <input
-                  type="text"
-                  maxLength={12}
-                  value={roomCodeInput}
-                  onChange={(e) =>
-                    setRoomCodeInput(e.target.value.toUpperCase())
-                  }
-                  placeholder="Room code (e.g. SNOW42)"
-                  className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs font-bold uppercase tracking-wider focus:outline-none focus:border-sky-400"
-                />
-                <button
-                  type="button"
-                  disabled={isConnecting || !roomCodeInput.trim()}
-                  onClick={() => {
-                    gameAudio.playConfirmSelect();
-                    void joinOnlineMatch('join_room');
-                  }}
-                  className="px-3.5 py-1.5 min-h-[34px] rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs transition-colors shrink-0">
-                  Join
-                </button>
-              </div>
-            </div>
-
-            {/* Solo Bot Count + How to Play */}
-            <div className="w-full flex items-center justify-between gap-2 pt-1 border-t border-slate-800">
-              <div className="flex items-center gap-1">
-                {[2, 3, 4].map((count) => (
+                <div className="w-full grid grid-cols-2 gap-1.5">
                   <button
-                    key={count}
+                    type="button"
+                    disabled={isConnecting}
+                    onClick={() => {
+                      gameAudio.playConfirmSelect();
+                      void joinOnlineMatch('create_room');
+                    }}
+                    data-testid="play-friends-button"
+                    className={`bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-xl font-black transition-colors flex items-center justify-center gap-1 shadow ${
+                      isCompactHud
+                        ? 'min-h-[34px] px-2 py-1 text-[11px]'
+                        : 'min-h-[42px] px-3 py-2 text-sm'
+                    }`}>
+                    <Users size={isCompactHud ? 13 : 16} />
+                    <span>Play w/ Friends</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMpError(null);
+                      initGame();
+                    }}
+                    data-testid="start-button"
+                    className={`bg-slate-800 hover:bg-slate-700 border border-sky-400/40 text-sky-100 rounded-xl font-bold transition-colors flex items-center justify-center gap-1 ${
+                      isCompactHud
+                        ? 'min-h-[34px] px-2 py-1 text-[11px]'
+                        : 'min-h-[42px] px-3 py-2 text-sm'
+                    }`}>
+                    <Play size={isCompactHud ? 13 : 16} />
+                    <span>Solo ({competitorCount}P)</span>
+                  </button>
+                </div>
+
+                {/* Join Room by Code */}
+                <div className="w-full flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    maxLength={12}
+                    value={roomCodeInput}
+                    onChange={(e) =>
+                      setRoomCodeInput(e.target.value.toUpperCase())
+                    }
+                    placeholder="Room code (e.g. SNOW42)"
+                    className={`flex-1 min-w-0 rounded-lg bg-slate-950 border border-slate-700 text-white font-bold uppercase tracking-wider focus:outline-none focus:border-sky-400 ${
+                      isCompactHud
+                        ? 'px-2 py-1 text-[11px]'
+                        : 'px-3 py-1.5 text-xs'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    disabled={isConnecting || !roomCodeInput.trim()}
+                    onClick={() => {
+                      gameAudio.playConfirmSelect();
+                      void joinOnlineMatch('join_room');
+                    }}
+                    className={`rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold transition-colors shrink-0 ${
+                      isCompactHud
+                        ? 'px-2.5 py-1 min-h-[28px] text-[11px]'
+                        : 'px-3.5 py-1.5 min-h-[34px] text-xs'
+                    }`}>
+                    Join
+                  </button>
+                </div>
+              </div>
+
+              {/* Footer: Mobile Locker Toggle + How to Play */}
+              <div className="w-full flex items-center justify-between gap-2 pt-1 border-t border-slate-800">
+                {isCompactHud ? (
+                  <button
                     type="button"
                     onClick={() => {
                       gameAudio.playCrispClick();
-                      setCompetitorCount(count);
+                      setIsLockerOpen((prev) => !prev);
                     }}
-                    className={`px-2.5 py-1 rounded-lg font-bold text-[11px] border transition-colors ${
-                      competitorCount === count
-                        ? 'bg-sky-500 border-sky-200 text-slate-950'
-                        : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
-                    }`}>
-                    {count}P
+                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 font-bold text-[11px] transition-colors flex items-center gap-1">
+                    <ShoppingBag size={12} />
+                    <span>{isLockerOpen ? 'Hide Locker' : 'Locker'}</span>
                   </button>
-                ))}
+                ) : (
+                  <span className="text-[11px] text-slate-400">
+                    Earn Snow Coins from KOs &amp; Wins!
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    gameAudio.playCrispClick();
+                    setHowToPlaySource('START');
+                    setIsHowToPlayOpen(true);
+                  }}
+                  className={`rounded-lg bg-slate-800 hover:bg-slate-700 border border-sky-400/40 text-sky-100 font-bold transition-colors flex items-center gap-1 ml-auto ${
+                    isCompactHud
+                      ? 'px-2.5 py-1 text-[11px]'
+                      : 'px-3 py-1.5 text-xs'
+                  }`}>
+                  <Info size={isCompactHud ? 12 : 14} />
+                  <span>How to Play</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Right Panel: Live 3D Character Locker (Always visible on desktop, toggleable on mobile) */}
+            {(!isCompactHud || isLockerOpen) && (
+              <div
+                className={`w-full flex flex-col bg-slate-900/90 backdrop-blur-md border-2 border-amber-400/45 shadow-2xl ${
+                  isCompactHud
+                    ? 'rounded-xl p-2.5 gap-1.5'
+                    : 'md:w-[46%] rounded-2xl p-4 gap-2.5'
+                }`}>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-amber-300 font-black text-sm tracking-wide">
+                  <ShoppingBag size={16} />
+                  <span>LOCKER</span>
+                </div>
+                <span className="text-[11px] font-bold text-sky-300 truncate max-w-[130px]">
+                  {activeOutfit.name}
+                </span>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  gameAudio.playCrispClick();
-                  setHowToPlaySource('START');
-                  setIsHowToPlayOpen(true);
-                }}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-sky-400/40 text-sky-100 font-bold text-xs transition-colors flex items-center gap-1.5">
-                <Info size={14} />
-                <span>How to Play</span>
-              </button>
+              {/* Live Spinning 3D Character Preview */}
+              <CharacterPreview3D
+                jacketColor={activeOutfit.jacket}
+                pantsColor={activeOutfit.pants}
+                hatStyle={profile.equippedHat}
+              />
+
+              {/* Quick Parka Color Picker */}
+              <div className="flex flex-col gap-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                  Parka Outfit
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {OUTFIT_CATALOG.map((outfit) => {
+                    const owned = profile.ownedOutfits.includes(outfit.id);
+                    const equipped = profile.equippedOutfit === outfit.id;
+                    const canAfford = profile.coins >= outfit.price;
+                    return (
+                      <button
+                        key={outfit.id}
+                        type="button"
+                        onClick={() =>
+                          handleBuyOrEquipOutfit(outfit.id, outfit.price)
+                        }
+                        className={`flex items-center justify-between px-2 py-1.5 rounded-lg border text-[11px] font-bold transition-colors ${
+                          equipped
+                            ? 'bg-sky-500/25 border-sky-300 text-white'
+                            : owned
+                              ? 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-200'
+                              : canAfford
+                                ? 'bg-slate-800/90 hover:bg-slate-700 border-amber-400/50 text-amber-100'
+                                : 'bg-slate-950/70 border-slate-800 text-slate-500'
+                        }`}>
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="w-3.5 h-3.5 rounded-full border border-white/40 shrink-0"
+                            style={{backgroundColor: outfit.jacket}}
+                          />
+                          <span className="truncate">{outfit.name}</span>
+                        </span>
+                        <span className="shrink-0 ml-1">
+                          {equipped ? (
+                            <Check size={12} className="text-sky-300" />
+                          ) : owned ? null : (
+                            <span className="flex items-center gap-0.5 text-[10px] text-amber-300">
+                              {!canAfford && <Lock size={9} />}
+                              {outfit.price}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Quick Winter Hat Picker */}
+              <div className="flex flex-col gap-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                  Headgear
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {HAT_CATALOG.map((hat) => {
+                    const owned = profile.ownedHats.includes(hat.id);
+                    const equipped = profile.equippedHat === hat.id;
+                    const canAfford = profile.coins >= hat.price;
+                    return (
+                      <button
+                        key={hat.id}
+                        type="button"
+                        onClick={() => handleBuyOrEquipHat(hat.id, hat.price)}
+                        className={`flex items-center justify-between px-2 py-1.5 rounded-lg border text-[11px] font-bold transition-colors ${
+                          equipped
+                            ? 'bg-sky-500/25 border-sky-300 text-white'
+                            : owned
+                              ? 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-200'
+                              : canAfford
+                                ? 'bg-slate-800/90 hover:bg-slate-700 border-amber-400/50 text-amber-100'
+                                : 'bg-slate-950/70 border-slate-800 text-slate-500'
+                        }`}>
+                        <span className="truncate">{hat.name}</span>
+                        <span className="shrink-0 ml-1">
+                          {equipped ? (
+                            <Check size={12} className="text-sky-300" />
+                          ) : owned ? null : (
+                            <span className="flex items-center gap-0.5 text-[10px] text-amber-300">
+                              {!canAfford && <Lock size={9} />}
+                              {hat.price}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
+            )}
           </div>
-        </MenuOverlay>
+        </div>
       )}
 
       {/* GAME MENU (PAUSE OVERLAY) */}
@@ -1038,6 +1751,13 @@ export default function App() {
                 ? `You topped the Snow Bowl leaderboard with ${gameState.score} points!`
                 : `Your Score: ${gameState.score} pts — beat #1 next match!`}
             </p>
+
+            {roundCoinsEarned > 0 && (
+              <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/60 text-amber-200 text-xs font-black">
+                <Coins size={14} className="text-amber-300" />
+                <span>+{roundCoinsEarned} Snow Coins Earned!</span>
+              </div>
+            )}
 
             {/* Final 4-Player Leaderboard Podium */}
             <div className="w-full flex flex-col gap-1.5 bg-slate-950/75 p-2.5 rounded-xl border border-slate-800">

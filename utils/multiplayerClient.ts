@@ -3,6 +3,8 @@
  * Uses mutable queues/refs for 60fps Three.js consumption without React re-renders.
  */
 
+export type GiftPowerKind = 'health' | 'triple' | 'mega' | 'shield';
+
 export interface NetFighterState {
   slotIndex: number;
   id: string;
@@ -12,6 +14,7 @@ export interface NetFighterState {
   color: string;
   pantsColor: string;
   skinColor: string;
+  hat?: string;
   x: number;
   y: number;
   z: number;
@@ -23,18 +26,31 @@ export interface NetFighterState {
   score: number;
   hits: number;
   knockdowns: number;
+  streak?: number;
   shieldTimer: number;
   speedTimer: number;
+  tripleTimer?: number;
+  megaTimer?: number;
+  ammo?: number;
+  ammoProgress?: number;
   actionTimer: number;
 }
 
 export interface NetSnapshot {
   timeLeft: number;
   launchTimer: number;
+  stormRadius?: number;
   roundState: 'playing' | 'over';
   humanCount: number;
   fighters: NetFighterState[];
-  pickups: Array<{id: string; x: number; y: number; z: number; cooldown: number}>;
+  pickups: Array<{
+    id: string;
+    kind?: GiftPowerKind;
+    x: number;
+    y: number;
+    z: number;
+    cooldown: number;
+  }>;
 }
 
 export interface NetSnowballSpawn {
@@ -47,6 +63,7 @@ export interface NetSnowballSpawn {
   vx: number;
   vy: number;
   vz: number;
+  isMega?: boolean;
 }
 
 export interface NetHitEvent {
@@ -54,10 +71,17 @@ export interface NetHitEvent {
   snowballId: number;
   attackerSlot: number;
   targetSlot: number;
+  attackerName?: string;
+  targetName?: string;
+  damage?: number;
+  isMega?: boolean;
+  kbX?: number;
+  kbZ?: number;
   x: number;
   y: number;
   z: number;
   knockedOut: boolean;
+  streak?: number;
   koPoints: number;
   targetHp: number;
   attackerScore: number;
@@ -67,7 +91,9 @@ export interface NetHitEvent {
 export interface NetPickupEvent {
   type: 'pickup';
   pickupId: string;
+  kind?: GiftPowerKind;
   slotIndex: number;
+  playerName?: string;
   x: number;
   z: number;
 }
@@ -97,6 +123,7 @@ export type NetGameEvent =
 export interface RoomSessionInfo {
   roomId: string;
   isPrivate: boolean;
+  arenaId?: string;
   slotIndex: number;
   clientId: string;
   humanCount: number;
@@ -118,6 +145,18 @@ export function getDefaultWsUrl(): string {
   return 'ws://localhost:8080';
 }
 
+export function prewarmMultiplayerServer(): void {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+  const wsUrl = getDefaultWsUrl();
+  const httpUrl = wsUrl
+    .replace(/^wss:\/\//i, 'https://')
+    .replace(/^ws:\/\//i, 'http://')
+    .replace(/\/$/, '');
+  fetch(`${httpUrl}/health`, {mode: 'cors'}).catch(() => {
+    // Non-blocking wake-up ping
+  });
+}
+
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
   private url: string;
@@ -127,6 +166,7 @@ export class MultiplayerClient {
 
   public onRoomUpdate?: (session: RoomSessionInfo, bannerText?: string) => void;
   public onDisconnect?: (reason: string) => void;
+  public onStatus?: (statusText: string) => void;
 
   constructor(url = getDefaultWsUrl()) {
     this.url = url;
@@ -141,6 +181,9 @@ export class MultiplayerClient {
     name: string;
     roomId?: string;
     isPrivate?: boolean;
+    durationSec?: number;
+    arenaId?: string;
+    outfit?: {color: string; pantsColor: string; hat: string};
   }): Promise<RoomSessionInfo> {
     this.disconnect();
 
@@ -149,9 +192,16 @@ export class MultiplayerClient {
       const ws = new WebSocket(this.url);
       this.ws = ws;
 
+      const wakeNotice = window.setTimeout(() => {
+        if (!settled) {
+          this.onStatus?.('Waking up multiplayer server...');
+        }
+      }, 2800);
+
       const timeout = window.setTimeout(() => {
         if (!settled) {
           settled = true;
+          window.clearTimeout(wakeNotice);
           try {
             ws.close();
           } catch {
@@ -159,19 +209,23 @@ export class MultiplayerClient {
           }
           reject(
             new Error(
-              `Could not connect to multiplayer server (${this.url}). Make sure the server is running.`,
+              `Could not connect to multiplayer server (${this.url}). Try again in a few seconds.`,
             ),
           );
         }
-      }, 6000);
+      }, 25000);
 
       ws.onopen = () => {
+        window.clearTimeout(wakeNotice);
         ws.send(
           JSON.stringify({
             type: options.mode,
             name: options.name,
             roomId: options.roomId,
             isPrivate: options.isPrivate,
+            durationSec: options.durationSec,
+            arenaId: options.arenaId,
+            outfit: options.outfit,
           }),
         );
       };
@@ -179,6 +233,7 @@ export class MultiplayerClient {
       ws.onerror = () => {
         if (!settled) {
           settled = true;
+          window.clearTimeout(wakeNotice);
           window.clearTimeout(timeout);
           reject(
             new Error(
@@ -189,6 +244,7 @@ export class MultiplayerClient {
       };
 
       ws.onclose = () => {
+        window.clearTimeout(wakeNotice);
         if (!settled) {
           settled = true;
           window.clearTimeout(timeout);
@@ -221,6 +277,7 @@ export class MultiplayerClient {
           const info: RoomSessionInfo = {
             roomId: msg.roomId,
             isPrivate: Boolean(msg.isPrivate),
+            arenaId: msg.arenaId || 'snow_bowl',
             slotIndex: msg.slotIndex,
             clientId: msg.clientId,
             humanCount: msg.humanCount,

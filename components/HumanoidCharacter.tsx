@@ -22,6 +22,7 @@ export interface HumanoidCharacterProps {
   skinColor?: string;
   clothesColor?: string;
   pantsColor?: string;
+  hatStyle?: 'beanie' | 'santa' | 'tophat' | 'visor';
   /**
    * Whether the character casts shadows from the scene's sun light. Defaults
    * to true; turn it off for large crowds to save shadow-map draw calls.
@@ -51,6 +52,7 @@ export const HumanoidCharacter = forwardRef<
     skinColor = '#fcd5b5',
     clothesColor = '#3b82f6',
     pantsColor = '#1e3a8a',
+    hatStyle = 'beanie',
     castShadow = true,
   }: HumanoidCharacterProps,
   ref,
@@ -221,26 +223,86 @@ export const HumanoidCharacter = forwardRef<
             <meshStandardMaterial color="#7c2d12" roughness={0.6} />
           </mesh>
 
-          {/* Snug Knitted Winter Beanie + Ribbed Brim + Fluffy Pom-Pom */}
-          <group position={[0, 0.09, 0.01]} rotation={[0.14, 0, 0]}>
-            <mesh castShadow={castShadow}>
-              <sphereGeometry
-                args={[0.405, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55]}
-              />
-              <meshStandardMaterial color={clothesColor} roughness={0.8} />
-            </mesh>
-            <mesh
-              position={[0, 0.01, 0]}
-              rotation={[Math.PI / 2, 0, 0]}
-              castShadow={castShadow}>
-              <torusGeometry args={[0.39, 0.055, 10, 22]} />
-              <meshStandardMaterial color="#f8fafc" roughness={0.85} />
-            </mesh>
-            <mesh position={[0, 0.43, 0]} castShadow={castShadow}>
-              <sphereGeometry args={[0.12, 12, 10]} />
-              <meshStandardMaterial color="#ffffff" roughness={0.85} />
-            </mesh>
-          </group>
+          {/* Selectable Winter Headgear */}
+          {hatStyle === 'santa' ? (
+            <group position={[0, 0.12, 0.02]} rotation={[0.22, 0, 0]}>
+              <mesh position={[0, 0.25, 0.04]} castShadow={castShadow}>
+                <coneGeometry args={[0.37, 0.65, 16]} />
+                <meshStandardMaterial color="#dc2626" roughness={0.75} />
+              </mesh>
+              <mesh
+                position={[0, -0.02, 0]}
+                rotation={[Math.PI / 2, 0, 0]}
+                castShadow={castShadow}>
+                <torusGeometry args={[0.38, 0.075, 10, 22]} />
+                <meshStandardMaterial color="#ffffff" roughness={0.85} />
+              </mesh>
+              <mesh position={[0, 0.58, 0.1]} castShadow={castShadow}>
+                <sphereGeometry args={[0.11, 12, 10]} />
+                <meshStandardMaterial color="#ffffff" roughness={0.85} />
+              </mesh>
+            </group>
+          ) : hatStyle === 'tophat' ? (
+            <group position={[0, 0.34, 0]}>
+              <mesh position={[0, 0, 0]} castShadow={castShadow}>
+                <cylinderGeometry args={[0.48, 0.48, 0.06, 20]} />
+                <meshStandardMaterial color="#0f172a" roughness={0.4} />
+              </mesh>
+              <mesh position={[0, 0.26, 0]} castShadow={castShadow}>
+                <cylinderGeometry args={[0.32, 0.34, 0.48, 18]} />
+                <meshStandardMaterial color="#0f172a" roughness={0.4} />
+              </mesh>
+              <mesh position={[0, 0.09, 0]}>
+                <cylinderGeometry args={[0.345, 0.345, 0.09, 18]} />
+                <meshStandardMaterial
+                  color="#fbbf24"
+                  emissive="#d97706"
+                  emissiveIntensity={0.35}
+                  roughness={0.3}
+                />
+              </mesh>
+            </group>
+          ) : hatStyle === 'visor' ? (
+            <group position={[0, 0.09, 0.01]} rotation={[0.1, 0, 0]}>
+              <mesh castShadow={castShadow}>
+                <sphereGeometry
+                  args={[0.405, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55]}
+                />
+                <meshStandardMaterial color={clothesColor} roughness={0.65} />
+              </mesh>
+              {/* Glowing Cyan Frost Goggles */}
+              <mesh position={[0, 0.06, -0.35]} scale={[1.15, 0.55, 0.45]}>
+                <boxGeometry args={[0.44, 0.22, 0.22]} />
+                <meshStandardMaterial
+                  color="#38bdf8"
+                  emissive="#0ea5e9"
+                  emissiveIntensity={0.85}
+                  metalness={0.5}
+                  roughness={0.15}
+                />
+              </mesh>
+            </group>
+          ) : (
+            <group position={[0, 0.09, 0.01]} rotation={[0.14, 0, 0]}>
+              <mesh castShadow={castShadow}>
+                <sphereGeometry
+                  args={[0.405, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55]}
+                />
+                <meshStandardMaterial color={clothesColor} roughness={0.8} />
+              </mesh>
+              <mesh
+                position={[0, 0.01, 0]}
+                rotation={[Math.PI / 2, 0, 0]}
+                castShadow={castShadow}>
+                <torusGeometry args={[0.39, 0.055, 10, 22]} />
+                <meshStandardMaterial color="#f8fafc" roughness={0.85} />
+              </mesh>
+              <mesh position={[0, 0.43, 0]} castShadow={castShadow}>
+                <sphereGeometry args={[0.12, 12, 10]} />
+                <meshStandardMaterial color="#ffffff" roughness={0.85} />
+              </mesh>
+            </group>
+          )}
         </group>
 
         {/* Cozy Winter Scarf Around Neck */}

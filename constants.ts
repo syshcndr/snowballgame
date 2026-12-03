@@ -203,13 +203,13 @@ export const CONFIG = {
     group: 'Camera',
   },
   cameraY: {
-    value: 11.5,
+    value: 9.2,
     type: 'number',
     label: 'Camera Height Y',
     group: 'Camera',
   },
   cameraZ: {
-    value: 14.5,
+    value: 11.4,
     type: 'number',
     label: 'Camera Distance Z',
     group: 'Camera',

@@ -4,16 +4,24 @@ import {WebSocketServer} from 'ws';
 const PORT = Number(process.env.PORT || 8080);
 
 const MAX_SLOTS = 4;
-const ARENA_RADIUS = 21;
+const ARENA_RADIUS = 23;
 const MATCH_DURATION_SEC = 300;
 const SNOWBALL_SPEED = 20;
 const SNOWBALL_GRAVITY = 9.5;
 const SNOWBALL_DAMAGE = 25;
+const MAX_AMMO = 5;
+const AMMO_RECHARGE_SEC = 1.1;
 const KO_BONUS_POINTS = 25;
 const MAX_HEALTH = 100;
 const PICKUP_COOLDOWN = 15;
-const PICKUP_HEAL = 35;
+const PICKUP_HEAL = 45;
 const PICKUP_SPEED_DURATION = 6;
+const TRIPLE_DURATION = 10;
+const MEGA_DURATION = 10;
+const SHIELD_GIFT_DURATION = 7;
+const GIFT_KINDS = ['health', 'triple', 'mega', 'shield'];
+const STORM_START_SEC = 60;
+const STORM_MIN_RADIUS = 8.5;
 const SIM_TICK_MS = 33; // ~30 Hz simulation
 const BROADCAST_TICK_MS = 50; // 20 Hz state snapshots
 
@@ -55,40 +63,105 @@ const SLOT_PALETTE = [
   },
 ];
 
-const SNOW_FORTS = [
-  {position: [-8.5, 0, -8.5], size: [3.6, 1.45, 1.5], rotationY: Math.PI / 4},
-  {position: [8.5, 0, -8.5], size: [3.6, 1.45, 1.5], rotationY: -Math.PI / 4},
-  {position: [-8.5, 0, 8.5], size: [3.6, 1.45, 1.5], rotationY: -Math.PI / 4},
-  {position: [8.5, 0, 8.5], size: [3.6, 1.45, 1.5], rotationY: Math.PI / 4},
-  {position: [0, 0, -13.5], size: [4.2, 1.75, 1.5], rotationY: 0},
-  {position: [0, 0, 13.5], size: [4.2, 1.75, 1.5], rotationY: 0},
-  {position: [-13.5, 0, 0], size: [1.5, 1.75, 4.2], rotationY: 0},
-  {position: [13.5, 0, 0], size: [1.5, 1.75, 4.2], rotationY: 0},
+const ARENA_FORTS = {
+  snow_bowl: [
+    {position: [-8.5, 0, -8.5], size: [3.6, 1.45, 1.5], rotationY: Math.PI / 4},
+    {position: [8.5, 0, -8.5], size: [3.6, 1.45, 1.5], rotationY: -Math.PI / 4},
+    {position: [-8.5, 0, 8.5], size: [3.6, 1.45, 1.5], rotationY: -Math.PI / 4},
+    {position: [8.5, 0, 8.5], size: [3.6, 1.45, 1.5], rotationY: Math.PI / 4},
+    {position: [0, 0, -13.5], size: [4.2, 1.75, 1.5], rotationY: 0},
+    {position: [0, 0, 13.5], size: [4.2, 1.75, 1.5], rotationY: 0},
+    {position: [-13.5, 0, 0], size: [1.5, 1.75, 4.2], rotationY: 0},
+    {position: [13.5, 0, 0], size: [1.5, 1.75, 4.2], rotationY: 0},
+  ],
+  frozen_lake: [
+    {position: [-4.5, 0, 0], size: [1.6, 1.8, 4.8], rotationY: 0},
+    {position: [4.5, 0, 0], size: [1.6, 1.8, 4.8], rotationY: 0},
+    {position: [-11.5, 0, -10.5], size: [3.2, 1.7, 1.5], rotationY: Math.PI / 4},
+    {position: [11.5, 0, -10.5], size: [3.2, 1.7, 1.5], rotationY: -Math.PI / 4},
+    {position: [-11.5, 0, 10.5], size: [3.2, 1.7, 1.5], rotationY: -Math.PI / 4},
+    {position: [11.5, 0, 10.5], size: [3.2, 1.7, 1.5], rotationY: Math.PI / 4},
+  ],
+  frost_fortress: [
+    {position: [0, 0, -5.5], size: [5.0, 1.8, 1.6], rotationY: 0},
+    {position: [0, 0, 5.5], size: [5.0, 1.8, 1.6], rotationY: 0},
+    {position: [-6.5, 0, 0], size: [1.6, 1.75, 4.6], rotationY: 0},
+    {position: [6.5, 0, 0], size: [1.6, 1.75, 4.6], rotationY: 0},
+    {position: [-12.5, 0, -11.0], size: [3.8, 1.6, 1.6], rotationY: Math.PI / 4},
+    {position: [12.5, 0, -11.0], size: [3.8, 1.6, 1.6], rotationY: -Math.PI / 4},
+    {position: [-12.5, 0, 11.0], size: [3.8, 1.6, 1.6], rotationY: -Math.PI / 4},
+    {position: [12.5, 0, 11.0], size: [3.8, 1.6, 1.6], rotationY: Math.PI / 4},
+  ],
+  aurora_night: [
+    {position: [0, 0, -7.2], size: [3.8, 1.9, 1.5], rotationY: 0},
+    {position: [0, 0, 7.2], size: [3.8, 1.9, 1.5], rotationY: 0},
+    {position: [-7.2, 0, 0], size: [1.5, 1.9, 3.8], rotationY: 0},
+    {position: [7.2, 0, 0], size: [1.5, 1.9, 3.8], rotationY: 0},
+    {position: [-12.5, 0, -12.5], size: [2.8, 1.7, 1.5], rotationY: Math.PI / 4},
+    {position: [12.5, 0, -12.5], size: [2.8, 1.7, 1.5], rotationY: -Math.PI / 4},
+    {position: [-12.5, 0, 12.5], size: [2.8, 1.7, 1.5], rotationY: -Math.PI / 4},
+    {position: [12.5, 0, 12.5], size: [2.8, 1.7, 1.5], rotationY: Math.PI / 4},
+  ],
+  alpine_village: [
+    {position: [-6.5, 0, -6.5], size: [4.2, 1.75, 2.0], rotationY: 0},
+    {position: [6.5, 0, -6.5], size: [4.2, 1.75, 2.0], rotationY: 0},
+    {position: [-6.5, 0, 6.5], size: [4.2, 1.75, 2.0], rotationY: 0},
+    {position: [6.5, 0, 6.5], size: [4.2, 1.75, 2.0], rotationY: 0},
+    {position: [-14.0, 0, 0], size: [2.0, 1.6, 4.4], rotationY: 0},
+    {position: [14.0, 0, 0], size: [2.0, 1.6, 4.4], rotationY: 0},
+  ],
+  glacier_maze: [
+    {position: [0, 0, -4.2], size: [6.2, 1.85, 1.4], rotationY: 0},
+    {position: [0, 0, 4.2], size: [6.2, 1.85, 1.4], rotationY: 0},
+    {position: [-9.2, 0, -4.5], size: [1.4, 1.85, 5.2], rotationY: 0},
+    {position: [9.2, 0, 4.5], size: [1.4, 1.85, 5.2], rotationY: 0},
+    {position: [-9.2, 0, 7.5], size: [4.6, 1.75, 1.4], rotationY: 0},
+    {position: [9.2, 0, -7.5], size: [4.6, 1.75, 1.4], rotationY: 0},
+    {position: [0, 0, -12.5], size: [4.8, 1.75, 1.4], rotationY: 0},
+    {position: [0, 0, 12.5], size: [4.8, 1.75, 1.4], rotationY: 0},
+  ],
+};
+const VALID_ARENAS = [
+  'snow_bowl',
+  'frozen_lake',
+  'frost_fortress',
+  'aurora_night',
+  'alpine_village',
+  'glacier_maze',
 ];
+
+function normalizeArenaId(raw) {
+  return VALID_ARENAS.includes(raw) ? raw : 'snow_bowl';
+}
 
 const DROP_SLOT_COUNT = 1;
 const DROP_START_Y = 18;
 const DROP_GROUND_Y = 0.85;
 const DROP_FALL_SPEED = (DROP_START_Y - DROP_GROUND_Y) / 8;
 
-function pickRandomDropSpot() {
+function pickRandomDropSpot(arenaId = 'snow_bowl') {
   for (let attempt = 0; attempt < 24; attempt++) {
     const angle = Math.random() * Math.PI * 2;
     const radius = 2.5 + Math.random() * (ARENA_RADIUS - 5.5);
     const x = Math.cos(angle) * radius;
     const z = Math.sin(angle) * radius;
-    if (!checkFortHit(x, 0.8, z)) {
+    if (!checkFortHit(x, 0.8, z, arenaId)) {
       return {x: Number(x.toFixed(2)), z: Number(z.toFixed(2))};
     }
   }
   return {x: 0, z: 0};
 }
 
-function createInitialDrops() {
+function pickRandomGiftKind() {
+  return GIFT_KINDS[Math.floor(Math.random() * GIFT_KINDS.length)];
+}
+
+function createInitialDrops(arenaId = 'snow_bowl') {
   return Array.from({length: DROP_SLOT_COUNT}, (_, idx) => {
-    const spot = pickRandomDropSpot();
+    const spot = pickRandomDropSpot(arenaId);
     return {
       id: `drop-${idx}`,
+      kind: pickRandomGiftKind(),
       x: spot.x,
       y: DROP_START_Y,
       z: spot.z,
@@ -133,6 +206,7 @@ function createFighterSlot(slotIndex, activeByDefault = true) {
     color: pal.color,
     pantsColor: pal.pantsColor,
     skinColor: pal.skinColor,
+    hat: 'beanie',
     personality: pal.personality,
     x: sp[0],
     y: 0,
@@ -145,31 +219,52 @@ function createFighterSlot(slotIndex, activeByDefault = true) {
     score: 0,
     hits: 0,
     knockdowns: 0,
+    streak: 0,
     shieldTimer: 0,
     speedTimer: 0,
+    tripleTimer: 0,
+    megaTimer: 0,
     actionTimer: 0,
     throwCooldown: 0.4 * slotIndex,
+    ammo: MAX_AMMO,
+    ammoRecharge: 0,
     strafeSign: slotIndex % 2 === 0 ? 1 : -1,
     aiThinkTimer: 0.3 * slotIndex,
   };
 }
 
-function createRoom(roomId, isPrivate) {
+function clampDurationSec(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return MATCH_DURATION_SEC;
+  return Math.max(60, Math.min(900, Math.round(n)));
+}
+
+function createRoom(
+  roomId,
+  isPrivate,
+  durationSec = MATCH_DURATION_SEC,
+  arenaId = 'snow_bowl',
+) {
   const priv = Boolean(isPrivate);
+  const matchDurationSec = clampDurationSec(durationSec);
+  const cleanArena = normalizeArenaId(arenaId);
   const room = {
     id: roomId,
     isPrivate: priv,
+    arenaId: cleanArena,
     createdAt: Date.now(),
     emptySince: null,
     roundNumber: 1,
     roundState: 'playing', // 'playing' | 'over'
     launchTimer: priv ? 0 : 1.6,
-    timeLeft: MATCH_DURATION_SEC,
+    matchDurationSec,
+    timeLeft: matchDurationSec,
+    stormRadius: ARENA_RADIUS,
     fighters: Array.from({length: MAX_SLOTS}, (_, i) =>
       createFighterSlot(i, !priv),
     ),
     snowballs: [],
-    pickups: createInitialDrops(),
+    pickups: createInitialDrops(cleanArena),
   };
   rooms.set(roomId, room);
   return room;
@@ -207,16 +302,22 @@ function resetFighterToSpawn(f, withShield = true) {
   f.vz = 0;
   f.rotY = Math.atan2(-sp[0], -sp[2]) + Math.PI;
   f.hp = f.maxHp;
+  f.streak = 0;
   f.shieldTimer = withShield ? 2.2 : 0;
   f.speedTimer = 0;
+  f.tripleTimer = 0;
+  f.megaTimer = 0;
   f.actionTimer = 0;
+  f.ammo = MAX_AMMO;
+  f.ammoRecharge = 0;
 }
 
 function startNextRound(room) {
   room.roundNumber += 1;
   room.roundState = 'playing';
   room.launchTimer = 1.6;
-  room.timeLeft = MATCH_DURATION_SEC;
+  room.timeLeft = room.matchDurationSec || MATCH_DURATION_SEC;
+  room.stormRadius = ARENA_RADIUS;
   room.snowballs.length = 0;
   room.pickups = createInitialDrops();
   for (const f of room.fighters) {
@@ -234,9 +335,10 @@ function startNextRound(room) {
   });
 }
 
-function checkFortHit(x, y, z) {
-  for (let k = 0; k < SNOW_FORTS.length; k++) {
-    const fort = SNOW_FORTS[k];
+function checkFortHit(x, y, z, arenaId = 'snow_bowl') {
+  const forts = ARENA_FORTS[arenaId] || ARENA_FORTS.snow_bowl;
+  for (let k = 0; k < forts.length; k++) {
+    const fort = forts[k];
     if (y > fort.size[1] + 0.15) continue;
     const dx = x - fort.position[0];
     const dz = z - fort.position[2];
@@ -254,24 +356,26 @@ function checkFortHit(x, y, z) {
   return false;
 }
 
-function spawnSnowball(room, owner, ox, oy, oz, dx, dy, dz) {
-  if (room.snowballs.length >= 64) {
+function spawnSnowball(room, owner, ox, oy, oz, dx, dy, dz, isMega = false) {
+  if (room.snowballs.length >= 72) {
     room.snowballs.shift();
   }
   const len = Math.hypot(dx, dy, dz) || 1;
   const nx = dx / len;
   const ny = dy / len;
   const nz = dz / len;
+  const speed = isMega ? SNOWBALL_SPEED * 0.92 : SNOWBALL_SPEED;
   const sb = {
     id: nextSnowballId++,
     ownerSlot: owner.slotIndex,
     x: ox,
     y: oy,
     z: oz,
-    vx: nx * SNOWBALL_SPEED,
-    vy: ny * SNOWBALL_SPEED,
-    vz: nz * SNOWBALL_SPEED,
+    vx: nx * speed,
+    vy: ny * speed,
+    vz: nz * speed,
     life: 2.3,
+    isMega,
   };
   room.snowballs.push(sb);
   owner.actionTimer = 0.28;
@@ -285,6 +389,7 @@ function spawnSnowball(room, owner, ox, oy, oz, dx, dy, dz) {
     vx: sb.vx,
     vy: sb.vy,
     vz: sb.vz,
+    isMega,
   });
 }
 
@@ -395,7 +500,7 @@ function stepBotAI(room, bot, dt) {
 
   const nextX = bot.x + bot.vx * dt;
   const nextZ = bot.z + bot.vz * dt;
-  if (!checkFortHit(nextX, 0.8, nextZ)) {
+  if (!checkFortHit(nextX, 0.8, nextZ, room.arenaId)) {
     bot.x = nextX;
     bot.z = nextZ;
   } else {
@@ -419,6 +524,16 @@ function stepRoom(room, dt) {
     room.launchTimer = Math.max(0, room.launchTimer - dt);
   } else if (!waitingForFriends) {
     room.timeLeft = Math.max(0, room.timeLeft - dt);
+    const stormTrigger = Math.min(
+      STORM_START_SEC,
+      Math.floor((room.matchDurationSec || MATCH_DURATION_SEC) * 0.4),
+    );
+    if (room.timeLeft <= stormTrigger) {
+      const t = 1 - Math.max(0, room.timeLeft) / Math.max(1, stormTrigger);
+      room.stormRadius = ARENA_RADIUS - (ARENA_RADIUS - STORM_MIN_RADIUS) * t;
+    } else {
+      room.stormRadius = ARENA_RADIUS;
+    }
     if (room.timeLeft <= 0) {
       room.roundState = 'over';
       broadcastRoom(room, {
@@ -431,24 +546,51 @@ function stepRoom(room, dt) {
     }
   }
 
-  // Update fighter timers & bot AI
+  // Update fighter timers, blizzard storm damage & bot AI
   for (const f of room.fighters) {
     if (!f.active) continue;
     if (f.shieldTimer > 0) f.shieldTimer = Math.max(0, f.shieldTimer - dt);
     if (f.speedTimer > 0) f.speedTimer = Math.max(0, f.speedTimer - dt);
+    if (f.tripleTimer > 0) f.tripleTimer = Math.max(0, f.tripleTimer - dt);
+    if (f.megaTimer > 0) f.megaTimer = Math.max(0, f.megaTimer - dt);
     if (f.actionTimer > 0) f.actionTimer = Math.max(0, f.actionTimer - dt);
     if (f.throwCooldown > 0) f.throwCooldown = Math.max(0, f.throwCooldown - dt);
+    if (f.ammo < MAX_AMMO) {
+      f.ammoRecharge += dt;
+      while (f.ammoRecharge >= AMMO_RECHARGE_SEC && f.ammo < MAX_AMMO) {
+        f.ammoRecharge -= AMMO_RECHARGE_SEC;
+        f.ammo += 1;
+      }
+      if (f.ammo >= MAX_AMMO) f.ammoRecharge = 0;
+    } else {
+      f.ammoRecharge = 0;
+    }
+    if (
+      !waitingForFriends &&
+      room.launchTimer <= 0 &&
+      room.stormRadius < ARENA_RADIUS - 0.5 &&
+      f.shieldTimer <= 0
+    ) {
+      const dCenter = Math.hypot(f.x, f.z);
+      if (dCenter > room.stormRadius) {
+        f.hp = Math.max(0, f.hp - 8 * dt);
+        if (f.hp <= 0) {
+          resetFighterToSpawn(f, true);
+        }
+      }
+    }
     if (f.isBot) {
       stepBotAI(room, f, dt);
     }
   }
 
-  // Update random parachute Hot Chocolate gift drops
+  // Update random parachute Gift Drops (health / triple / mega / shield)
   for (const pk of room.pickups) {
     if (pk.cooldown > 0) {
       pk.cooldown = Math.max(0, pk.cooldown - dt);
       if (pk.cooldown <= 0) {
-        const spot = pickRandomDropSpot();
+        const spot = pickRandomDropSpot(room.arenaId);
+        pk.kind = pickRandomGiftKind();
         pk.x = spot.x;
         pk.z = spot.z;
         pk.y = DROP_START_Y;
@@ -467,14 +609,26 @@ function stepRoom(room, dt) {
       if (!f.active) continue;
       const dSq = (f.x - pk.x) ** 2 + (f.z - pk.z) ** 2;
       if (dSq <= 1.45 * 1.45) {
+        const kind = pk.kind || 'health';
         pk.cooldown = PICKUP_COOLDOWN;
         pk.y = DROP_START_Y;
-        f.hp = Math.min(f.maxHp, f.hp + PICKUP_HEAL);
-        f.speedTimer = PICKUP_SPEED_DURATION;
+        if (kind === 'health') {
+          f.hp = Math.min(f.maxHp, f.hp + PICKUP_HEAL);
+          f.speedTimer = PICKUP_SPEED_DURATION;
+        } else if (kind === 'triple') {
+          f.tripleTimer = TRIPLE_DURATION;
+        } else if (kind === 'mega') {
+          f.megaTimer = MEGA_DURATION;
+        } else if (kind === 'shield') {
+          f.shieldTimer = Math.max(f.shieldTimer, SHIELD_GIFT_DURATION);
+          f.speedTimer = Math.max(f.speedTimer, 5);
+        }
         broadcastRoom(room, {
           type: 'pickup',
           pickupId: pk.id,
+          kind,
           slotIndex: f.slotIndex,
+          playerName: f.name,
           x: pk.x,
           z: pk.z,
         });
@@ -498,33 +652,44 @@ function stepRoom(room, dt) {
       sb.life <= 0 ||
       sb.y <= 0.12 ||
       Math.hypot(sb.x, sb.z) > ARENA_RADIUS + 2 ||
-      checkFortHit(sb.x, sb.y, sb.z)
+      checkFortHit(sb.x, sb.y, sb.z, room.arenaId)
     ) {
       exploded = true;
     }
 
     if (!exploded) {
+      const hitRad = sb.isMega ? 1.18 : 0.82;
+      const effHitRadSq = hitRad * hitRad;
       for (const target of room.fighters) {
         if (!target.active || target.slotIndex === sb.ownerSlot || target.shieldTimer > 0) continue;
         const dx = sb.x - target.x;
         const dz = sb.z - target.z;
         if (
-          dx * dx + dz * dz <= hitRadSq &&
+          dx * dx + dz * dz <= effHitRadSq &&
           sb.y >= target.y - 0.1 &&
           sb.y <= target.y + 1.95
         ) {
           exploded = true;
           const attacker = room.fighters[sb.ownerSlot];
-          target.hp = Math.max(0, target.hp - SNOWBALL_DAMAGE);
+          const dmg = sb.isMega ? 45 : SNOWBALL_DAMAGE;
+          target.hp = Math.max(0, target.hp - dmg);
           if (attacker) {
             attacker.hits += 1;
           }
 
+          const kbLen = Math.hypot(sb.vx, sb.vz) || 1;
+          const kbMag = sb.isMega ? 11.5 : 5.5;
+          const kbX = (sb.vx / kbLen) * kbMag;
+          const kbZ = (sb.vz / kbLen) * kbMag;
+
           let knockedOut = false;
+          let streak = 0;
           if (target.hp <= 0) {
             knockedOut = true;
             if (attacker) {
               attacker.knockdowns += 1;
+              attacker.streak += 1;
+              streak = attacker.streak;
               // Knockout-only scoring (+25 pts on elimination)
               attacker.score += KO_BONUS_POINTS;
             }
@@ -536,10 +701,17 @@ function stepRoom(room, dt) {
             snowballId: sb.id,
             attackerSlot: sb.ownerSlot,
             targetSlot: target.slotIndex,
+            attackerName: attacker ? attacker.name : 'Rival',
+            targetName: target.name,
+            damage: dmg,
+            isMega: Boolean(sb.isMega),
+            kbX: Number(kbX.toFixed(2)),
+            kbZ: Number(kbZ.toFixed(2)),
             x: sb.x,
             y: sb.y,
             z: sb.z,
             knockedOut,
+            streak,
             koPoints: knockedOut ? KO_BONUS_POINTS : 0,
             targetHp: target.hp,
             attackerScore: attacker ? attacker.score : 0,
@@ -566,6 +738,7 @@ function serializeFighters(room) {
     color: f.color,
     pantsColor: f.pantsColor,
     skinColor: f.skinColor,
+    hat: f.hat || 'beanie',
     x: Number(f.x.toFixed(2)),
     y: Number(f.y.toFixed(2)),
     z: Number(f.z.toFixed(2)),
@@ -577,13 +750,18 @@ function serializeFighters(room) {
     score: f.score,
     hits: f.hits,
     knockdowns: f.knockdowns,
+    streak: f.streak || 0,
     shieldTimer: Number(f.shieldTimer.toFixed(2)),
     speedTimer: Number(f.speedTimer.toFixed(2)),
+    tripleTimer: Number((f.tripleTimer || 0).toFixed(2)),
+    megaTimer: Number((f.megaTimer || 0).toFixed(2)),
+    ammo: f.ammo ?? MAX_AMMO,
+    ammoProgress: Number(((f.ammoRecharge || 0) / AMMO_RECHARGE_SEC).toFixed(2)),
     actionTimer: Number(f.actionTimer.toFixed(2)),
   }));
 }
 
-function assignPlayerToRoom(ws, clientId, room, playerName) {
+function assignPlayerToRoom(ws, clientId, room, playerName, outfit) {
   const freeSlot = room.fighters.find((f) => f.isBot);
   if (!freeSlot) {
     sendJson(ws, {
@@ -595,19 +773,38 @@ function assignPlayerToRoom(ws, clientId, room, playerName) {
   }
 
   const cleanName = sanitizeName(playerName, `Player ${freeSlot.slotIndex + 1}`);
+  const pal = SLOT_PALETTE[freeSlot.slotIndex];
   freeSlot.isBot = false;
   freeSlot.active = true;
   freeSlot.clientId = clientId;
   freeSlot.ws = ws;
   freeSlot.name = cleanName;
+  freeSlot.color =
+    typeof outfit?.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(outfit.color)
+      ? outfit.color
+      : pal.color;
+  freeSlot.pantsColor =
+    typeof outfit?.pantsColor === 'string' &&
+    /^#[0-9a-fA-F]{6}$/.test(outfit.pantsColor)
+      ? outfit.pantsColor
+      : pal.pantsColor;
+  freeSlot.hat =
+    ['beanie', 'santa', 'tophat', 'visor'].includes(outfit?.hat)
+      ? outfit.hat
+      : 'beanie';
   freeSlot.score = 0;
   freeSlot.hits = 0;
   freeSlot.knockdowns = 0;
+  freeSlot.streak = 0;
   resetFighterToSpawn(freeSlot, true);
   room.emptySince = null;
 
   // When a 2nd friend joins a private room, trigger a brief 3-2-1 countdown
-  if (room.isPrivate && getHumanCount(room) === 2 && room.timeLeft === MATCH_DURATION_SEC) {
+  if (
+    room.isPrivate &&
+    getHumanCount(room) === 2 &&
+    room.timeLeft === (room.matchDurationSec || MATCH_DURATION_SEC)
+  ) {
     room.launchTimer = 1.6;
   }
 
@@ -620,6 +817,7 @@ function assignPlayerToRoom(ws, clientId, room, playerName) {
     type: 'room_joined',
     roomId: room.id,
     isPrivate: room.isPrivate,
+    arenaId: room.arenaId || 'snow_bowl',
     slotIndex: freeSlot.slotIndex,
     clientId,
     humanCount: getHumanCount(room),
@@ -718,9 +916,14 @@ wss.on('connection', (ws) => {
         }
       }
       if (!targetRoom) {
-        targetRoom = createRoom(generateRoomId(), false);
+        targetRoom = createRoom(
+          generateRoomId(),
+          false,
+          msg.durationSec,
+          msg.arenaId,
+        );
       }
-      const slot = assignPlayerToRoom(ws, clientId, targetRoom, msg.name);
+      const slot = assignPlayerToRoom(ws, clientId, targetRoom, msg.name, msg.outfit);
       if (slot) {
         currentRoom = targetRoom;
         currentSlot = slot.slotIndex;
@@ -734,8 +937,13 @@ wss.on('connection', (ws) => {
         currentRoom = null;
         currentSlot = -1;
       }
-      const room = createRoom(generateRoomId(), msg.isPrivate !== false);
-      const slot = assignPlayerToRoom(ws, clientId, room, msg.name);
+      const room = createRoom(
+        generateRoomId(),
+        msg.isPrivate !== false,
+        msg.durationSec,
+        msg.arenaId,
+      );
+      const slot = assignPlayerToRoom(ws, clientId, room, msg.name, msg.outfit);
       if (slot) {
         currentRoom = room;
         currentSlot = slot.slotIndex;
@@ -765,7 +973,7 @@ wss.on('connection', (ws) => {
       if (!room) {
         room = createRoom(requestedId, true);
       }
-      const slot = assignPlayerToRoom(ws, clientId, room, msg.name);
+      const slot = assignPlayerToRoom(ws, clientId, room, msg.name, msg.outfit);
       if (slot) {
         currentRoom = room;
         currentSlot = slot.slotIndex;
@@ -814,15 +1022,36 @@ wss.on('connection', (ws) => {
       if (currentRoom.roundState !== 'playing' || currentRoom.launchTimer > 0) {
         return;
       }
-      if (fighter.throwCooldown > 0) return;
-      fighter.throwCooldown = 0.28;
+      if (fighter.throwCooldown > 0 || fighter.ammo <= 0) return;
+      fighter.throwCooldown = 0.32;
+      fighter.ammo = Math.max(0, fighter.ammo - 1);
       const ox = Number.isFinite(msg.ox) ? msg.ox : fighter.x;
       const oy = Number.isFinite(msg.oy) ? msg.oy : fighter.y + 1.2;
       const oz = Number.isFinite(msg.oz) ? msg.oz : fighter.z;
       const dx = Number.isFinite(msg.dx) ? msg.dx : 0;
       const dy = Number.isFinite(msg.dy) ? msg.dy : 0.14;
       const dz = Number.isFinite(msg.dz) ? msg.dz : -1;
-      spawnSnowball(currentRoom, fighter, ox, oy, oz, dx, dy, dz);
+      const isMega = fighter.megaTimer > 0;
+      if (fighter.tripleTimer > 0) {
+        const angles = [-0.2, 0, 0.2];
+        for (const ang of angles) {
+          const cos = Math.cos(ang);
+          const sin = Math.sin(ang);
+          spawnSnowball(
+            currentRoom,
+            fighter,
+            ox,
+            oy,
+            oz,
+            dx * cos - dz * sin,
+            dy,
+            dx * sin + dz * cos,
+            isMega,
+          );
+        }
+      } else {
+        spawnSnowball(currentRoom, fighter, ox, oy, oz, dx, dy, dz, isMega);
+      }
       return;
     }
 
@@ -865,11 +1094,13 @@ setInterval(() => {
       type: 'snapshot',
       timeLeft: Number(room.timeLeft.toFixed(1)),
       launchTimer: Number(room.launchTimer.toFixed(2)),
+      stormRadius: Number(room.stormRadius.toFixed(2)),
       roundState: room.roundState,
       humanCount: getHumanCount(room),
       fighters: serializeFighters(room),
       pickups: room.pickups.map((p) => ({
         id: p.id,
+        kind: p.kind || 'health',
         x: Number(p.x.toFixed(2)),
         y: Number(p.y.toFixed(2)),
         z: Number(p.z.toFixed(2)),

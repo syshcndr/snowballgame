@@ -21,12 +21,20 @@ import * as THREE from 'three';
 import {HumanoidCharacter} from './components/HumanoidCharacter';
 import {getConfig, THEME} from './constants';
 import {InputSnapshot, useInput} from './input';
-import {PICKUP_DEFS, SNOW_FORTS, SnowBowlEnvironment} from './SnowBowlEnvironment';
+import {
+  type ArenaId,
+  getArenaForts,
+  getArenaMeta,
+  PICKUP_DEFS,
+  SNOW_FORTS,
+  SnowBowlEnvironment,
+} from './SnowBowlEnvironment';
 import {shapeStick, type TouchState} from './TouchControls';
-import type {CompetitorStanding, MatchHudSnapshot} from './types';
+import type {CompetitorStanding, KillFeedItem, MatchHudSnapshot} from './types';
 import {gameAudio, isBodyAlive, toVec3} from './utils';
 import {GameState} from './utils/helper';
-import type {MultiplayerClient} from './utils/multiplayerClient';
+import type {GiftPowerKind, MultiplayerClient} from './utils/multiplayerClient';
+import type {HatStyle} from './utils/progression';
 
 const MAX_SNOWBALLS = 48;
 const MAX_PARTICLES = 160;
@@ -85,6 +93,8 @@ interface FighterRuntime {
   isLeader: boolean;
   rank: number;
   throwCooldown: number;
+  ammo: number;
+  ammoRecharge: number;
   dashTimer: number;
   dashCooldown: number;
   dashDirX: number;
@@ -92,6 +102,10 @@ interface FighterRuntime {
   jumpCooldown: number;
   shieldTimer: number;
   speedTimer: number;
+  tripleTimer: number;
+  megaTimer: number;
+  streak: number;
+  hat: HatStyle;
   actionTimer: number;
   grounded: boolean;
   strafeSign: number;
@@ -117,6 +131,7 @@ interface SnowballSlot {
   vz: number;
   ownerId: string;
   life: number;
+  isMega?: boolean;
 }
 
 interface ParticleSlot {
@@ -135,7 +150,7 @@ interface ParticleSlot {
 
 interface PickupRuntime {
   id: string;
-  kind: 'cocoa';
+  kind: GiftPowerKind;
   x: number;
   y: number;
   z: number;
@@ -144,13 +159,73 @@ interface PickupRuntime {
   groupRef: THREE.Group | null;
   parachuteRef: THREE.Group | null;
   ringRef: THREE.Mesh | null;
+  boxMatRef: THREE.MeshStandardMaterial | null;
+  canopyMatRef: THREE.MeshStandardMaterial | null;
+  ringMatRef: THREE.MeshBasicMaterial | null;
 }
+
+const KO_PUN_TEMPLATES: readonly string[] = [
+  '{A} put {T} on ice! 🧊',
+  '{A} snowed {T} under! ❄️',
+  '{A} froze {T} solid! ⛄',
+  '{A} gave {T} the cold shoulder! 🥶',
+  '{A} buried {T} in a blizzard! 🌨️',
+  '{A} chilled {T} out! ❄️',
+  '{A} iced {T} cold! 🧊',
+];
+
+function formatKoPun(attacker: string, target: string, streak: number): string {
+  const tpl =
+    KO_PUN_TEMPLATES[Math.floor(Math.random() * KO_PUN_TEMPLATES.length)];
+  const base = tpl.replace('{A}', attacker).replace('{T}', target);
+  return streak >= 2 ? `${base} (${streak}x!)` : base;
+}
+
+const GIFT_THEME: Record<
+  GiftPowerKind,
+  {label: string; boxColor: string; canopyColor: string; ringColor: string}
+> = {
+  health: {
+    label: 'HEALTH + SPEED BOOST!',
+    boxColor: '#dc2626',
+    canopyColor: '#ef4444',
+    ringColor: '#f59e0b',
+  },
+  triple: {
+    label: 'TRIPLE-SHOT! (10s)',
+    boxColor: '#0284c7',
+    canopyColor: '#06b6d4',
+    ringColor: '#38bdf8',
+  },
+  mega: {
+    label: 'MEGA SNOWBALL! (10s)',
+    boxColor: '#7c3aed',
+    canopyColor: '#9333ea',
+    ringColor: '#c084fc',
+  },
+  shield: {
+    label: 'FROST SHIELD! (7s)',
+    boxColor: '#0d9488',
+    canopyColor: '#14b8a6',
+    ringColor: '#5eead4',
+  },
+};
+const GIFT_KINDS_LIST: readonly GiftPowerKind[] = [
+  'health',
+  'triple',
+  'mega',
+  'shield',
+];
 
 const DROP_START_Y = 18;
 const DROP_GROUND_Y = 0.85;
 const DROP_FALL_SPEED = (DROP_START_Y - DROP_GROUND_Y) / 8;
 const DROP_INTERVAL_SEC = 15;
 const DROP_SLOT_IDS = ['drop-0'] as const;
+const STORM_START_SEC = 60;
+const STORM_MIN_RADIUS = 8.5;
+const MAX_AMMO = 5;
+const AMMO_RECHARGE_SEC = 1.1;
 
 interface FighterViewProps {
   fighterId: string;
@@ -159,6 +234,7 @@ interface FighterViewProps {
   color: string;
   pantsColor: string;
   skinColor: string;
+  hatStyle: HatStyle;
   initialPos: [number, number, number];
   animState: 'idle' | 'walk' | 'run' | 'action';
   showLabels: boolean;
@@ -182,6 +258,7 @@ const FighterRigView = React.memo(function FighterRigView({
   color,
   pantsColor,
   skinColor,
+  hatStyle,
   initialPos,
   animState,
   showLabels,
@@ -250,6 +327,7 @@ const FighterRigView = React.memo(function FighterRigView({
           skinColor={skinColor}
           clothesColor={color}
           pantsColor={pantsColor}
+          hatStyle={hatStyle}
         />
 
         {/* Glowing #1 Leadership Crown */}
@@ -288,17 +366,17 @@ const FighterRigView = React.memo(function FighterRigView({
 
         {/* World-Space Name + Rank + HP Bar (strictly hidden on menus/overlays) */}
         {showLabels && (
-          <Html position={[0, 2.32, 0]} center zIndexRange={[10, 0]} distanceFactor={14}>
+          <Html position={[0, 2.48, 0]} center zIndexRange={[10, 0]} distanceFactor={17}>
             <div
               ref={setLabelWrapEl}
-              className="pointer-events-none select-none flex flex-col items-center gap-0.5 whitespace-nowrap">
-              <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-900/80 border border-white/25 text-[10px] font-bold text-white shadow">
+              className="pointer-events-none select-none flex flex-col items-center gap-1 whitespace-nowrap">
+              <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-950/85 border border-white/40 text-xs font-extrabold text-white shadow-md">
                 <span ref={setRankEl} className="text-amber-300">
                   #1
                 </span>
                 <span ref={setNameEl}>{isPlayer ? 'YOU' : name}</span>
               </div>
-              <div className="w-14 h-2 rounded-full bg-slate-950/90 overflow-hidden border border-white/30">
+              <div className="w-20 h-2.5 rounded-full bg-slate-950/95 overflow-hidden border border-white/40 shadow">
                 <div
                   ref={setHpBarEl}
                   className="h-full transition-all duration-100"
@@ -313,10 +391,16 @@ const FighterRigView = React.memo(function FighterRigView({
   );
 });
 
-/** Check if a snowball hits any Snow Fort cover box. */
-function hitsSnowFort(x: number, y: number, z: number): boolean {
-  for (let i = 0; i < SNOW_FORTS.length; i++) {
-    const f = SNOW_FORTS[i];
+/** Check if a snowball hits any Snow Fort cover box in the active arena. */
+function hitsSnowFort(
+  x: number,
+  y: number,
+  z: number,
+  arenaId: ArenaId = 'snow_bowl',
+): boolean {
+  const forts = getArenaForts(arenaId);
+  for (let i = 0; i < forts.length; i++) {
+    const f = forts[i];
     if (y > f.size[1] + 0.18 || y < 0) continue;
     const dx = x - f.position[0];
     const dz = z - f.position[2];
@@ -348,6 +432,10 @@ interface SceneProps {
   multiplayerClient?: MultiplayerClient | null;
   localSlotIndex?: number;
   playerDisplayName?: string;
+  playerOutfit?: {color: string; pantsColor: string; hat: HatStyle};
+  matchDurationSec?: number;
+  arenaId?: ArenaId;
+  onPlayerKo?: (streak: number) => void;
 }
 
 const ONLINE_SLOT_PALETTE = [
@@ -371,20 +459,98 @@ function Scene({
   multiplayerClient,
   localSlotIndex = 0,
   playerDisplayName = 'You',
+  playerOutfit,
+  matchDurationSec,
+  arenaId = 'snow_bowl',
+  onPlayerKo,
 }: SceneProps) {
-  const {camera, size} = useThree();
+  const {camera, scene, size} = useThree();
+  const arenaMeta = getArenaMeta(arenaId);
+
+  useEffect(() => {
+    scene.background = new THREE.Color(arenaMeta.skyColor);
+  }, [scene, arenaMeta.skyColor]);
   const isOnline = Boolean(multiplayerClient);
   const isPaused = isOnline
     ? gameState.status !== 'PLAYING'
     : gameState.status !== 'PLAYING' || isGameMenuOpen || isHowToPlayOpen;
   const isInputBlocked = isGameMenuOpen || isHowToPlayOpen;
+  const killFeedRef = useRef<KillFeedItem[]>([]);
+  const killFeedSeqRef = useRef(1);
+  const stormRingRef = useRef<THREE.Mesh>(null);
+  const stormRadiusRef = useRef(getConfig('arenaRadius'));
+  const stormAnnouncedRef = useRef(false);
+
+  // Custom GLSL swirling blizzard frost wall shader
+  const stormShaderMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        uniforms: {
+          uTime: {value: 0},
+          uColorInner: {value: new THREE.Color('#38bdf8')},
+          uColorFrost: {value: new THREE.Color('#e0f2fe')},
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform vec3 uColorInner;
+          uniform vec3 uColorFrost;
+          varying vec2 vUv;
+
+          void main() {
+            float y = clamp(vUv.y, 0.0, 1.0);
+            // Swirling blizzard streaks around cylinder
+            float swirl1 = sin(vUv.x * 38.0 + uTime * 2.4 + sin(y * 8.0 + uTime)) * 0.5 + 0.5;
+            float swirl2 = sin(vUv.x * 74.0 - uTime * 3.8 + y * 14.0) * 0.5 + 0.5;
+            float snowDrift = smoothstep(0.45, 0.95, swirl1 * 0.65 + swirl2 * 0.35);
+
+            // Bright icy rim near ground, soft fade toward top (clamped > 0 to avoid GLSL pow NaN)
+            float invY = max(0.0001, 1.0 - y);
+            float baseGlow = invY * invY;
+            float topFade = smoothstep(1.0, 0.15, y);
+
+            vec3 col = clamp(mix(uColorInner, uColorFrost, snowDrift * 0.65 + baseGlow * 0.5), 0.0, 1.0);
+            float alpha = clamp((0.16 + snowDrift * 0.24 + baseGlow * 0.42) * topFade, 0.0, 0.85);
+            gl_FragColor = vec4(col, alpha);
+          }
+        `,
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      stormShaderMat.dispose();
+    };
+  }, [stormShaderMat]);
+
+  const pushKillFeed = useCallback(
+    (text: string, tone: KillFeedItem['tone']) => {
+      const next = [
+        {id: killFeedSeqRef.current++, text, tone},
+        ...killFeedRef.current,
+      ].slice(0, 4);
+      killFeedRef.current = next;
+    },
+    [],
+  );
 
   const assistOnRef = useRef(assistOn);
   assistOnRef.current = assistOn;
 
-  const arenaRadius = getConfig('arenaRadius');
+  const arenaRadius = arenaMeta.radius || getConfig('arenaRadius');
   const maxHealth = getConfig('maxHealth');
-  const matchDuration = getConfig('matchDurationSec');
+  const matchDuration = matchDurationSec ?? getConfig('matchDurationSec');
+  const stormTriggerSec = Math.min(STORM_START_SEC, Math.floor(matchDuration * 0.4));
 
   // Discrete animation state per competitor (only flips when idle/walk/run/action changes)
   const [animStates, setAnimStates] = useState<
@@ -393,21 +559,33 @@ function Scene({
 
   // Build competitor specs for the active match count (2, 3, or 4)
   const fighterConfigs = useMemo(() => {
+    const pColor = playerOutfit?.color || THEME.playerColor;
+    const pPants = playerOutfit?.pantsColor || THEME.playerPants;
+    const pHat: HatStyle = playerOutfit?.hat || 'beanie';
+    const botHats: HatStyle[] = ['santa', 'visor', 'tophat'];
     if (isOnline) {
-      return ONLINE_SLOT_PALETTE.map((pal, idx) => ({
-        id: `slot-${idx}`,
-        name: idx === localSlotIndex ? playerDisplayName || 'You' : pal.name,
-        isPlayer: idx === localSlotIndex,
-        color: pal.color,
-        pantsColor: pal.pantsColor,
-        skinColor: pal.skinColor,
-        personality: (idx === localSlotIndex ? 'player' : 'rusher') as
-          | 'player'
-          | 'rusher'
-          | 'strafer'
-          | 'hunter',
-        spawnIndex: idx,
-      }));
+      const snapFighters = multiplayerClient?.latestSnapshot?.fighters ?? [];
+      return ONLINE_SLOT_PALETTE.map((pal, idx) => {
+        const isLocal = idx === localSlotIndex;
+        const sf = snapFighters[idx];
+        return {
+          id: `slot-${idx}`,
+          name: isLocal ? playerDisplayName || 'You' : sf?.name || pal.name,
+          isPlayer: isLocal,
+          color: isLocal ? pColor : sf?.color || pal.color,
+          pantsColor: isLocal ? pPants : sf?.pantsColor || pal.pantsColor,
+          skinColor: sf?.skinColor || pal.skinColor,
+          hat: (isLocal
+            ? pHat
+            : (sf?.hat as HatStyle) || botHats[idx % botHats.length]) as HatStyle,
+          personality: (isLocal ? 'player' : 'rusher') as
+            | 'player'
+            | 'rusher'
+            | 'strafer'
+            | 'hunter',
+          spawnIndex: idx,
+        };
+      });
     }
     const list: Array<{
       id: string;
@@ -416,6 +594,7 @@ function Scene({
       color: string;
       pantsColor: string;
       skinColor: string;
+      hat: HatStyle;
       personality: 'player' | 'rusher' | 'strafer' | 'hunter';
       spawnIndex: number;
     }> = [
@@ -423,9 +602,10 @@ function Scene({
         id: 'player',
         name: 'You',
         isPlayer: true,
-        color: THEME.playerColor,
-        pantsColor: THEME.playerPants,
+        color: pColor,
+        pantsColor: pPants,
         skinColor: '#fcd5b5',
+        hat: pHat,
         personality: 'player',
         spawnIndex: 0,
       },
@@ -445,12 +625,20 @@ function Scene({
         color: b.color,
         pantsColor: b.pants,
         skinColor: b.skin,
+        hat: botHats[i % botHats.length],
         personality: personalities[i],
         spawnIndex: i + 1,
       });
     }
     return list;
-  }, [competitorCount, isOnline, localSlotIndex, playerDisplayName]);
+  }, [
+    competitorCount,
+    isOnline,
+    localSlotIndex,
+    multiplayerClient,
+    playerDisplayName,
+    playerOutfit,
+  ]);
 
   // Mutable simulation state (never stored in React state!)
   const fightersRef = useRef<FighterRuntime[]>([]);
@@ -473,6 +661,8 @@ function Scene({
         isLeader: cfg.isPlayer,
         rank: cfg.spawnIndex + 1,
         throwCooldown: 0,
+        ammo: MAX_AMMO,
+        ammoRecharge: 0,
         dashTimer: 0,
         dashCooldown: 0,
         dashDirX: 0,
@@ -480,6 +670,9 @@ function Scene({
         jumpCooldown: 0,
         shieldTimer: 0,
         speedTimer: 0,
+        tripleTimer: 0,
+        megaTimer: 0,
+        streak: 0,
         actionTimer: 0,
         grounded: true,
         strafeSign: cfg.spawnIndex % 2 === 0 ? 1 : -1,
@@ -532,12 +725,12 @@ function Scene({
       const radius = 2.5 + Math.random() * Math.max(4, arenaRadius - 5.5);
       const x = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
-      if (!hitsSnowFort(x, 0.8, z)) {
+      if (!hitsSnowFort(x, 0.8, z, arenaId)) {
         return {x, z};
       }
     }
     return {x: 0, z: 0};
-  }, [arenaRadius]);
+  }, [arenaRadius, arenaId]);
 
   const pickupsRef = useRef<PickupRuntime[]>(
     DROP_SLOT_IDS.map((id, idx) => {
@@ -545,7 +738,7 @@ function Scene({
       const radius = 6 + idx * 3.5;
       return {
         id,
-        kind: 'cocoa',
+        kind: GIFT_KINDS_LIST[idx % GIFT_KINDS_LIST.length],
         x: Math.cos(angle) * radius,
         y: DROP_START_Y,
         z: Math.sin(angle) * radius,
@@ -554,6 +747,9 @@ function Scene({
         groupRef: null,
         parachuteRef: null,
         ringRef: null,
+        boxMatRef: null,
+        canopyMatRef: null,
+        ringMatRef: null,
       };
     }),
   );
@@ -715,10 +911,27 @@ function Scene({
         playerHp: Math.max(0, Math.round(player?.hp ?? 100)),
         playerMaxHp: player?.maxHp ?? 100,
         playerSpeedLeft: player?.speedTimer ?? 0,
+        playerTripleLeft: player?.tripleTimer ?? 0,
+        playerMegaLeft: player?.megaTimer ?? 0,
+        playerStreak: player?.streak ?? 0,
+        playerAmmo: player?.ammo ?? MAX_AMMO,
+        playerMaxAmmo: MAX_AMMO,
+        playerAmmoProgress: player
+          ? Math.max(0, Math.min(1, player.ammoRecharge / AMMO_RECHARGE_SEC))
+          : 0,
+        stormActive:
+          clk.timeLeft <= stormTriggerSec &&
+          stormRadiusRef.current < arenaRadius - 0.4,
+        inFrostStorm:
+          clk.timeLeft <= stormTriggerSec &&
+          stormRadiusRef.current < arenaRadius - 0.4 &&
+          Boolean(player) &&
+          Math.hypot(player.pos.x, player.pos.z) > stormRadiusRef.current,
         dashReadyRatio: player
           ? 1 - Math.min(1, Math.max(0, player.dashCooldown / 1.8))
           : 1,
         leaderId: leader?.id ?? 'player',
+        killFeed: killFeedRef.current,
         bannerText:
           forceBanner !== undefined
             ? forceBanner
@@ -794,6 +1007,7 @@ function Scene({
     dirX: number,
     dirZ: number,
     spreadOffsetRad = 0,
+    isMega = false,
   ) => {
     const pool = snowballsRef.current;
     let slot: SnowballSlot | null = null;
@@ -810,9 +1024,10 @@ function Scene({
     const rx = dirX * cos - dirZ * sin;
     const rz = dirX * sin + dirZ * cos;
 
-    const spd = getConfig('snowballSpeed');
+    const spd = getConfig('snowballSpeed') * (isMega ? 0.92 : 1);
     slot.active = true;
     slot.ownerId = owner.id;
+    slot.isMega = isMega;
     slot.x = owner.pos.x + rx * 0.75;
     slot.y = owner.pos.y + 0.82;
     slot.z = owner.pos.z + rz * 0.75;
@@ -832,6 +1047,7 @@ function Scene({
     vx: number,
     vy: number,
     vz: number,
+    isMega = false,
   ) => {
     const pool = snowballsRef.current;
     let slot: SnowballSlot | null = null;
@@ -844,6 +1060,7 @@ function Scene({
     if (!slot) return;
     slot.active = true;
     slot.ownerId = ownerId;
+    slot.isMega = isMega;
     slot.x = x;
     slot.y = y;
     slot.z = z;
@@ -854,11 +1071,19 @@ function Scene({
   };
 
   const triggerThrow = (fighter: FighterRuntime, dirX: number, dirZ: number) => {
-    const len = Math.hypot(dirX, dirZ) || 1;
-    const nx = dirX / len;
-    const nz = dirZ / len;
+    let rawLen = Math.hypot(dirX, dirZ);
+    let tx = dirX;
+    let tz = dirZ;
+    if (rawLen < 1e-4) {
+      tx = -Math.sin(fighter.rotY);
+      tz = -Math.cos(fighter.rotY);
+      rawLen = Math.hypot(tx, tz) || 1;
+    }
+    const nx = tx / rawLen;
+    const nz = tz / rawLen;
     fighter.rotY = Math.atan2(nx, nz) + Math.PI;
-    fighter.throwCooldown = getConfig('throwCooldown');
+    fighter.throwCooldown = Math.max(0.32, getConfig('throwCooldown'));
+    fighter.ammo = Math.max(0, fighter.ammo - 1);
     fighter.actionTimer = 0.22;
 
     if (isOnline && multiplayerClient) {
@@ -871,7 +1096,14 @@ function Scene({
         dz: nz,
       });
     } else {
-      spawnSnowball(fighter, nx, nz, 0);
+      const isMega = fighter.megaTimer > 0;
+      if (fighter.tripleTimer > 0) {
+        spawnSnowball(fighter, nx, nz, -0.2, isMega);
+        spawnSnowball(fighter, nx, nz, 0, isMega);
+        spawnSnowball(fighter, nx, nz, 0.2, isMega);
+      } else {
+        spawnSnowball(fighter, nx, nz, 0, isMega);
+      }
     }
     if (fighter.isPlayer) {
       gameAudio.playMeleePunch();
@@ -886,6 +1118,18 @@ function Scene({
     const player = fighters.find((f) => f.isPlayer) ?? fighters[0];
     if (!player) return;
 
+    // Live 3D orbiting showcase camera while on the START title screen
+    if (gameState.status === 'START') {
+      const orbitAngle = elapsed * 0.22;
+      camera.position.set(
+        Math.sin(orbitAngle) * 23,
+        12.5 + Math.sin(elapsed * 0.4) * 1.2,
+        Math.cos(orbitAngle) * 23,
+      );
+      camera.lookAt(0, 1.2, 0);
+      return;
+    }
+
     let netScoreChanged = false;
     if (isOnline && multiplayerClient) {
       // Drain authoritative server events even if round just ended
@@ -897,27 +1141,61 @@ function Scene({
             const owner = fighters[ev.ownerSlot];
             if (owner) {
               owner.actionTimer = 0.25;
-              spawnNetworkSnowball(owner.id, ev.x, ev.y, ev.z, ev.vx, ev.vy, ev.vz);
+              spawnNetworkSnowball(
+                owner.id,
+                ev.x,
+                ev.y,
+                ev.z,
+                ev.vx,
+                ev.vy,
+                ev.vz,
+                Boolean(ev.isMega),
+              );
             }
           } else if (ev.type === 'hit') {
-            spawnParticles(ev.x, ev.y, ev.z, 14, 1, 5.5);
+            spawnParticles(ev.x, ev.y, ev.z, ev.isMega ? 24 : 14, 1, ev.isMega ? 7.5 : 5.5);
             const attacker = fighters[ev.attackerSlot];
             const target = fighters[ev.targetSlot];
             if (attacker?.isPlayer) {
               gameAudio.playCoinPickup();
-              clk.shakeTimer = 0.12;
-              clk.shakeMag = 0.12;
+              clk.shakeTimer = ev.isMega ? 0.2 : 0.12;
+              clk.shakeMag = ev.isMega ? 0.24 : 0.12;
             }
             if (target?.isPlayer) {
               gameAudio.playErrorBuzz();
-              clk.shakeTimer = 0.18;
-              clk.shakeMag = 0.22;
+              clk.shakeTimer = ev.isMega ? 0.26 : 0.18;
+              clk.shakeMag = ev.isMega ? 0.32 : 0.22;
+              // Physical knockback recoil on local player
+              if (!ev.knockedOut && target.bodyRef && isBodyAlive(target.bodyRef)) {
+                target.velX += ev.kbX ?? 0;
+                target.velZ += ev.kbZ ?? 0;
+              }
             }
             if (ev.knockedOut && target) {
+              const aLabel = attacker?.isPlayer
+                ? 'You'
+                : ev.attackerName || attacker?.name || 'Rival';
+              const tLabel = target.isPlayer
+                ? 'You'
+                : ev.targetName || target.name;
+              const streak = ev.streak ?? 1;
+              pushKillFeed(
+                formatKoPun(aLabel, tLabel, streak),
+                streak >= 2 ? 'streak' : 'ko',
+              );
               if (attacker?.isPlayer) {
                 gameAudio.playPowerupChime();
-                clk.bannerText = `KNOCKED OUT ${target.name.toUpperCase()}! +${ev.koPoints}`;
-                clk.bannerTimer = 1.6;
+                onPlayerKo?.(streak);
+                const streakLabel =
+                  streak >= 4
+                    ? 'UNSTOPPABLE! '
+                    : streak === 3
+                      ? 'TRIPLE KO! '
+                      : streak === 2
+                        ? 'DOUBLE KO! '
+                        : '';
+                clk.bannerText = `${streakLabel}${formatKoPun('YOU', target.name.toUpperCase(), 1)} +${ev.koPoints}`;
+                clk.bannerTimer = 2.0;
               }
               const sp = SPAWN_CORNERS[target.spawnIndex];
               if (target.isPlayer && target.bodyRef && isBodyAlive(target.bodyRef)) {
@@ -929,13 +1207,18 @@ function Scene({
               netScoreChanged = true;
             }
           } else if (ev.type === 'pickup') {
-            spawnParticles(ev.x, 0.9, ev.z, 12, 1, 4.5);
+            spawnParticles(ev.x, 0.9, ev.z, 16, 1, 5.2);
             const taker = fighters[ev.slotIndex];
+            const kind: GiftPowerKind = ev.kind || 'health';
+            const theme = GIFT_THEME[kind] ?? GIFT_THEME.health;
+            const who = taker?.isPlayer
+              ? 'YOU'
+              : (ev.playerName || taker?.name || 'RIVAL').toUpperCase();
             if (taker?.isPlayer) {
               gameAudio.playPowerupChime();
-              clk.bannerText = 'HEALTH GIFT BOOST!';
-              clk.bannerTimer = 1.4;
             }
+            clk.bannerText = `🎁 ${who} GRABBED ${theme.label}`;
+            clk.bannerTimer = 2.2;
           } else if (ev.type === 'round_over') {
             clk.finished = true;
             for (const sf of ev.fighters) {
@@ -995,9 +1278,13 @@ function Scene({
       if (snap) {
         clk.timeLeft = snap.timeLeft;
         clk.launchTimer = snap.launchTimer;
+        if (typeof snap.stormRadius === 'number') {
+          stormRadiusRef.current = snap.stormRadius;
+        }
         for (const spk of snap.pickups) {
           const pk = pickupsRef.current.find((p) => p.id === spk.id);
           if (pk) {
+            if (spk.kind) pk.kind = spk.kind;
             pk.x = spk.x;
             pk.y = spk.y;
             pk.z = spk.z;
@@ -1014,8 +1301,15 @@ function Scene({
           f.score = sf.score;
           f.hits = sf.hits;
           f.knockdowns = sf.knockdowns;
+          f.streak = sf.streak ?? 0;
           f.shieldTimer = sf.shieldTimer;
           f.speedTimer = sf.speedTimer;
+          f.tripleTimer = sf.tripleTimer ?? 0;
+          f.megaTimer = sf.megaTimer ?? 0;
+          if (typeof sf.ammo === 'number') f.ammo = sf.ammo;
+          if (typeof sf.ammoProgress === 'number') {
+            f.ammoRecharge = sf.ammoProgress * AMMO_RECHARGE_SEC;
+          }
           if (!f.isPlayer) {
             f.actionTimer = Math.max(f.actionTimer, sf.actionTimer);
             f.velX = sf.vx;
@@ -1030,14 +1324,11 @@ function Scene({
     const input = inputRef.current;
     const touch = touchRef.current;
 
-    // 1. Portrait camera FOV & pullback adaptation
+    // 1. Mobile & portrait camera FOV adaptation (closer, clearer framing)
     const aspect = size.width / Math.max(1, size.height);
     const baseFov = getConfig('fov');
     if (camera instanceof THREE.PerspectiveCamera) {
-      const targetFov =
-        aspect < 1
-          ? Math.min(82, baseFov / Math.pow(Math.max(aspect, 0.45), 0.44))
-          : baseFov;
+      const targetFov = aspect < 1 ? Math.min(64, baseFov + 6) : baseFov;
       if (Math.abs(camera.fov - targetFov) > 0.2) {
         camera.fov = targetFov;
         camera.updateProjectionMatrix();
@@ -1083,7 +1374,7 @@ function Scene({
       }
 
       const distPull =
-        aspect < 1 ? Math.min(1.5, 1 / Math.sqrt(Math.max(aspect, 0.45))) : 1;
+        aspect < 1 ? 0.72 : size.width < 820 ? 0.8 : 1;
       const cX = getConfig('cameraX');
       const cZ = getConfig('cameraZ') * distPull;
       _camDesired.set(
@@ -1109,9 +1400,35 @@ function Scene({
       return;
     }
 
-    // 3. Match 5-minute countdown timer
+    // 3. Match countdown timer & Blizzard Storm ring (final 40% / up to 60s)
     if (!isOnline) {
       clk.timeLeft = Math.max(0, clk.timeLeft - dt);
+      if (clk.timeLeft <= stormTriggerSec) {
+        const st = 1 - Math.max(0, clk.timeLeft) / Math.max(1, stormTriggerSec);
+        stormRadiusRef.current =
+          arenaRadius - (arenaRadius - STORM_MIN_RADIUS) * st;
+      } else {
+        stormRadiusRef.current = arenaRadius;
+      }
+    }
+    const stormActive =
+      clk.timeLeft <= stormTriggerSec &&
+      stormRadiusRef.current < arenaRadius - 0.4;
+    if (stormActive && !stormAnnouncedRef.current) {
+      stormAnnouncedRef.current = true;
+      clk.bannerText = '❄️ BLIZZARD CIRCLE CLOSING IN! STAY INSIDE!';
+      clk.bannerTimer = 3.0;
+    }
+    if (stormRingRef.current) {
+      stormRingRef.current.visible = stormActive;
+      if (stormActive) {
+        stormShaderMat.uniforms.uTime.value = elapsed;
+        stormRingRef.current.scale.set(
+          stormRadiusRef.current,
+          1,
+          stormRadiusRef.current,
+        );
+      }
     }
     if (clk.bannerTimer > 0) {
       clk.bannerTimer = Math.max(0, clk.bannerTimer - dt);
@@ -1170,17 +1487,46 @@ function Scene({
       const onFort =
         f.pos.y > 0.22 &&
         Math.abs(curVel.y) < 0.45 &&
-        hitsSnowFort(f.pos.x, f.pos.y - 0.14, f.pos.z);
+        hitsSnowFort(f.pos.x, f.pos.y - 0.14, f.pos.z, arenaId);
       f.grounded = onFloor || onFort;
 
-      // Tick cooldowns & buffs
+      // Tick cooldowns, snowball ammo recharge & buffs
       f.throwCooldown = Math.max(0, f.throwCooldown - dt);
+      if (!isOnline || f.isPlayer) {
+        if (f.ammo < MAX_AMMO) {
+          f.ammoRecharge += dt;
+          while (f.ammoRecharge >= AMMO_RECHARGE_SEC && f.ammo < MAX_AMMO) {
+            f.ammoRecharge -= AMMO_RECHARGE_SEC;
+            f.ammo += 1;
+          }
+          if (f.ammo >= MAX_AMMO) f.ammoRecharge = 0;
+        } else {
+          f.ammoRecharge = 0;
+        }
+      }
       f.dashTimer = Math.max(0, f.dashTimer - dt);
       f.dashCooldown = Math.max(0, f.dashCooldown - dt);
       f.jumpCooldown = Math.max(0, f.jumpCooldown - dt);
       f.shieldTimer = Math.max(0, f.shieldTimer - dt);
       f.speedTimer = Math.max(0, f.speedTimer - dt);
+      f.tripleTimer = Math.max(0, f.tripleTimer - dt);
+      f.megaTimer = Math.max(0, f.megaTimer - dt);
       f.actionTimer = Math.max(0, f.actionTimer - dt);
+
+      if (!isOnline && stormActive && f.shieldTimer <= 0) {
+        if (Math.hypot(f.pos.x, f.pos.z) > stormRadiusRef.current) {
+          f.hp = Math.max(0, f.hp - 8 * dt);
+          if (f.hp <= 0) {
+            const sp = SPAWN_CORNERS[f.spawnIndex];
+            f.hp = f.maxHp;
+            f.streak = 0;
+            f.shieldTimer = 2.2;
+            body.setTranslation({x: sp[0], y: 0.4, z: sp[2]}, true);
+            body.setLinvel({x: 0, y: 0, z: 0}, true);
+            f.pos.set(sp[0], 0.4, sp[2]);
+          }
+        }
+      }
 
       // Update floating visual indicators imperatively
       if (f.crownRef) {
@@ -1286,8 +1632,9 @@ function Scene({
           }
           const targetVx = isMoving ? _moveDir.x * baseSpeed * speedMult : 0;
           const targetVz = isMoving ? _moveDir.z * baseSpeed * speedMult : 0;
-          f.velX = THREE.MathUtils.damp(f.velX, targetVx, MOVE_ACCEL_DAMP, dt);
-          f.velZ = THREE.MathUtils.damp(f.velZ, targetVz, MOVE_ACCEL_DAMP, dt);
+          const moveDamp = arenaMeta.slippery ? 3.8 : MOVE_ACCEL_DAMP;
+          f.velX = THREE.MathUtils.damp(f.velX, targetVx, moveDamp, dt);
+          f.velZ = THREE.MathUtils.damp(f.velZ, targetVz, moveDamp, dt);
         }
         body.setLinvel(
           toVec3({
@@ -1306,7 +1653,7 @@ function Scene({
         const keyFiring = input.actions.throw;
         const wantsThrow = throwTap || touchThrowHeld || mouseFiring || keyFiring;
 
-        if (wantsThrow && f.throwCooldown <= 0) {
+        if (wantsThrow && f.throwCooldown <= 0 && f.ammo > 0) {
           // Determine aim direction
           let aimX = -Math.sin(f.rotY);
           let aimZ = -Math.cos(f.rotY);
@@ -1323,12 +1670,14 @@ function Scene({
               }
             }
           } else {
-            // Touch or keyboard-only throw: auto-target nearest visible rival within range
+            // Touch or keyboard-only throw: auto-target nearest active rival within range
             let bestDist = 26;
             let bestTarget: FighterRuntime | null = null;
-            for (let j = 1; j < fighters.length; j++) {
+            for (let j = 0; j < fighters.length; j++) {
               const cand = fighters[j];
+              if (cand.id === f.id || !cand.active) continue;
               const d = Math.hypot(cand.pos.x - f.pos.x, cand.pos.z - f.pos.z);
+              if (d < 0.1) continue;
               // Prefer closer targets and slightly favor the #1 leader
               const scoreBias = cand.isLeader ? d - 3.5 : d;
               if (d < 26 && scoreBias < bestDist) {
@@ -1354,8 +1703,9 @@ function Scene({
             let closestAngle = coneRad;
             let snapDirX = aimX;
             let snapDirZ = aimZ;
-            for (let j = 1; j < fighters.length; j++) {
+            for (let j = 0; j < fighters.length; j++) {
               const cand = fighters[j];
+              if (cand.id === f.id || !cand.active) continue;
               const dx = cand.pos.x - f.pos.x;
               const dz = cand.pos.z - f.pos.z;
               const d = Math.hypot(dx, dz);
@@ -1535,6 +1885,10 @@ function Scene({
           pk.cooldown = Math.max(0, pk.cooldown - dt);
           if (pk.cooldown <= 0) {
             const spot = pickRandomDropSpot();
+            pk.kind =
+              GIFT_KINDS_LIST[
+                Math.floor(Math.random() * GIFT_KINDS_LIST.length)
+              ];
             pk.x = spot.x;
             pk.z = spot.z;
             pk.y = DROP_START_Y;
@@ -1545,6 +1899,10 @@ function Scene({
       }
 
       const isActiveDrop = pk.cooldown <= 0;
+      const gTheme = GIFT_THEME[pk.kind] ?? GIFT_THEME.health;
+      if (pk.boxMatRef) pk.boxMatRef.color.set(gTheme.boxColor);
+      if (pk.canopyMatRef) pk.canopyMatRef.color.set(gTheme.canopyColor);
+      if (pk.ringMatRef) pk.ringMatRef.color.set(gTheme.ringColor);
       if (pk.rootRef) {
         pk.rootRef.visible = isActiveDrop;
         if (isActiveDrop) {
@@ -1596,17 +1954,29 @@ function Scene({
         if (!f.active) continue;
         const d = Math.hypot(f.pos.x - pk.x, f.pos.z - pk.z);
         if (d <= pickupRadius) {
+          const pickedKind = pk.kind;
+          const theme = GIFT_THEME[pickedKind] ?? GIFT_THEME.health;
           pk.cooldown = DROP_INTERVAL_SEC;
           pk.y = DROP_START_Y;
           if (pk.rootRef) pk.rootRef.visible = false;
-          f.hp = Math.min(f.maxHp, f.hp + 50);
-          f.speedTimer = 6.5;
-          spawnParticles(pk.x, 1.0, pk.z, 14, 1, 4.5);
+          if (pickedKind === 'health') {
+            f.hp = Math.min(f.maxHp, f.hp + 45);
+            f.speedTimer = 6.5;
+          } else if (pickedKind === 'triple') {
+            f.tripleTimer = 10;
+          } else if (pickedKind === 'mega') {
+            f.megaTimer = 10;
+          } else if (pickedKind === 'shield') {
+            f.shieldTimer = Math.max(f.shieldTimer, 7);
+            f.speedTimer = Math.max(f.speedTimer, 5);
+          }
+          spawnParticles(pk.x, 1.0, pk.z, 16, 1, 5.2);
+          const who = f.isPlayer ? 'YOU' : f.name.toUpperCase();
           if (f.isPlayer) {
             gameAudio.playPowerupChime();
-            clk.bannerText = 'HEALTH GIFT BOOST!';
-            clk.bannerTimer = 1.8;
           }
+          clk.bannerText = `🎁 ${who} GRABBED ${theme.label}`;
+          clk.bannerTimer = 2.2;
           emitHudSnapshot();
           break;
         }
@@ -1650,7 +2020,7 @@ function Scene({
         sb.life <= 0 ||
         sb.y <= 0.16 ||
         sb.x * sb.x + sb.z * sb.z >= arenaRadius * arenaRadius ||
-        hitsSnowFort(sb.x, sb.y, sb.z)
+        hitsSnowFort(sb.x, sb.y, sb.z, arenaId)
       ) {
         exploded = true;
         spawnParticles(sb.x, Math.max(0.2, sb.y), sb.z, 8, 0, 4);
@@ -1658,7 +2028,8 @@ function Scene({
 
       // Competitor hit checks (server-authoritative when online)
       if (!exploded && !isOnline) {
-        const hitRadSq = 0.78 * 0.78;
+        const hitRad = sb.isMega ? 1.15 : 0.78;
+        const hitRadSq = hitRad * hitRad;
         for (let j = 0; j < fighters.length; j++) {
           const target = fighters[j];
           if (target.id === sb.ownerId || target.shieldTimer > 0) continue;
@@ -1671,38 +2042,64 @@ function Scene({
           ) {
             exploded = true;
             const attacker = fighters.find((f) => f.id === sb.ownerId);
-            target.hp = Math.max(0, target.hp - dmg);
+            const effDmg = sb.isMega ? 45 : dmg;
+            target.hp = Math.max(0, target.hp - effDmg);
             syncFighterDom(target);
 
-            spawnParticles(sb.x, sb.y, sb.z, 14, 1, 5.5);
+            // Physical knockback recoil
+            const kbLen = Math.hypot(sb.vx, sb.vz) || 1;
+            const kbMag = sb.isMega ? 11.5 : 5.5;
+            target.velX += (sb.vx / kbLen) * kbMag;
+            target.velZ += (sb.vz / kbLen) * kbMag;
+
+            spawnParticles(sb.x, sb.y, sb.z, sb.isMega ? 24 : 14, 1, sb.isMega ? 7.5 : 5.5);
 
             if (attacker) {
               attacker.hits += 1;
               if (attacker.isPlayer) {
                 gameAudio.playCoinPickup();
-                clk.shakeTimer = 0.12;
-                clk.shakeMag = 0.12;
+                clk.shakeTimer = sb.isMega ? 0.2 : 0.12;
+                clk.shakeMag = sb.isMega ? 0.24 : 0.12;
               }
             }
             if (target.isPlayer) {
               gameAudio.playErrorBuzz();
-              clk.shakeTimer = 0.18;
-              clk.shakeMag = 0.22;
+              clk.shakeTimer = sb.isMega ? 0.25 : 0.18;
+              clk.shakeMag = sb.isMega ? 0.3 : 0.22;
             }
 
             if (target.hp <= 0) {
+              target.streak = 0;
               if (attacker) {
                 attacker.knockdowns += 1;
+                attacker.streak += 1;
                 attacker.score += koPts;
+                const aLabel = attacker.isPlayer ? 'You' : attacker.name;
+                const tLabel = target.isPlayer ? 'You' : target.name;
+                pushKillFeed(
+                  formatKoPun(aLabel, tLabel, attacker.streak),
+                  attacker.streak >= 2 ? 'streak' : 'ko',
+                );
                 if (attacker.isPlayer) {
                   gameAudio.playPowerupChime();
-                  clk.bannerText = `KNOCKED OUT ${target.name.toUpperCase()}! +${koPts}`;
-                  clk.bannerTimer = 1.6;
+                  onPlayerKo?.(attacker.streak);
+                  const streakLabel =
+                    attacker.streak >= 4
+                      ? 'UNSTOPPABLE! '
+                      : attacker.streak === 3
+                        ? 'TRIPLE KO! '
+                        : attacker.streak === 2
+                          ? 'DOUBLE KO! '
+                          : '';
+                  clk.bannerText = `${streakLabel}${formatKoPun('YOU', target.name.toUpperCase(), 1)} +${koPts}`;
+                  clk.bannerTimer = 2.0;
                 }
               }
               // Respawn knocked-out competitor at their spawn corner with 2.2s shield
               const sp = SPAWN_CORNERS[target.spawnIndex];
               target.hp = target.maxHp;
+              target.ammo = MAX_AMMO;
+              target.ammoRecharge = 0;
               target.shieldTimer = 2.2;
               target.velX = 0;
               target.velZ = 0;
@@ -1738,10 +2135,10 @@ function Scene({
       } else {
         if (sbMesh) {
           _instDummy.position.set(sb.x, sb.y, sb.z);
-          _instDummy.scale.setScalar(0.19);
+          _instDummy.scale.setScalar(sb.isMega ? 0.36 : 0.19);
           _instDummy.updateMatrix();
           sbMesh.setMatrixAt(i, _instDummy.matrix);
-          sbMesh.setColorAt(i, _snowColor);
+          sbMesh.setColorAt(i, sb.isMega ? _partIce : _snowColor);
         }
         if (shMesh) {
           _shadowDummy.position.set(sb.x, 0.03, sb.z);
@@ -1802,7 +2199,7 @@ function Scene({
 
     // 8. Third-Person Follow Camera + Smooth Damped Follow
     const distPull =
-      aspect < 1 ? Math.min(1.5, 1 / Math.sqrt(Math.max(aspect, 0.45))) : 1;
+      aspect < 1 ? 0.72 : size.width < 820 ? 0.8 : 1;
     const cX = getConfig('cameraX');
     const cZ = getConfig('cameraZ') * distPull;
     _camDesired.set(
@@ -1855,8 +2252,8 @@ function Scene({
 
   return (
     <group>
-      <fog attach="fog" args={[getConfig('backgroundColor'), 48, 125]} />
-      <SnowBowlEnvironment paused={isPaused} />
+      <fog attach="fog" args={[arenaMeta.skyColor, 48, 125]} />
+      <SnowBowlEnvironment paused={isPaused} arenaId={arenaId} />
 
       {/* Competitors (Player + 1 to 3 AI rivals) */}
       {fighterConfigs.map((cfg) => (
@@ -1868,6 +2265,7 @@ function Scene({
           color={cfg.color}
           pantsColor={cfg.pantsColor}
           skinColor={cfg.skinColor}
+          hatStyle={cfg.hat}
           initialPos={SPAWN_CORNERS[cfg.spawnIndex] as [number, number, number]}
           animState={animStates[cfg.id] ?? 'idle'}
           showLabels={!isPaused}
@@ -1879,7 +2277,16 @@ function Scene({
         />
       ))}
 
-      {/* Random Sky Parachute Hot Chocolate Gift Drops */}
+      {/* Shrinking Blizzard Storm Ring (Custom GLSL Frost Shader) */}
+      <mesh
+        ref={stormRingRef}
+        position={[0, 2.4, 0]}
+        material={stormShaderMat}
+        visible={false}>
+        <cylinderGeometry args={[1, 1, 4.8, 64, 1, true]} />
+      </mesh>
+
+      {/* Random Sky Parachute Gift Drops */}
       {DROP_SLOT_IDS.map((dropId, idx) => (
         <group
           key={dropId}
@@ -1900,6 +2307,11 @@ function Scene({
             rotation={[-Math.PI / 2, 0, 0]}>
             <ringGeometry args={[0.7, 1.0, 24]} />
             <meshBasicMaterial
+              ref={(el) => {
+                if (pickupsRef.current[idx]) {
+                  pickupsRef.current[idx].ringMatRef = el;
+                }
+              }}
               color="#f59e0b"
               transparent
               opacity={0.75}
@@ -1918,7 +2330,15 @@ function Scene({
             {/* Festive Gift Box */}
             <mesh castShadow position={[0, 0, 0]}>
               <boxGeometry args={[0.72, 0.56, 0.72]} />
-              <meshStandardMaterial color="#dc2626" roughness={0.38} />
+              <meshStandardMaterial
+                ref={(el) => {
+                  if (pickupsRef.current[idx]) {
+                    pickupsRef.current[idx].boxMatRef = el;
+                  }
+                }}
+                color="#dc2626"
+                roughness={0.38}
+              />
             </mesh>
             {/* Gold Ribbons */}
             <mesh position={[0, 0, 0]}>
@@ -1976,12 +2396,17 @@ function Scene({
                 }
               }}
               position={[0, 1.9, 0]}>
-              {/* Main Red Canopy Dome */}
+              {/* Main Canopy Dome */}
               <mesh castShadow position={[0, 0.2, 0]}>
                 <sphereGeometry
                   args={[1.15, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.52]}
                 />
                 <meshStandardMaterial
+                  ref={(el) => {
+                    if (pickupsRef.current[idx]) {
+                      pickupsRef.current[idx].canopyMatRef = el;
+                    }
+                  }}
                   color="#ef4444"
                   roughness={0.5}
                   side={THREE.DoubleSide}
@@ -2188,6 +2613,10 @@ export function Game({
   multiplayerClient = null,
   localSlotIndex = 0,
   playerDisplayName = 'You',
+  playerOutfit,
+  matchDurationSec,
+  arenaId = 'snow_bowl',
+  onPlayerKo,
 }: {
   gameState: GameState;
   setGameState: React.Dispatch<React.SetStateAction<GameState>>;
@@ -2203,6 +2632,10 @@ export function Game({
   multiplayerClient?: MultiplayerClient | null;
   localSlotIndex?: number;
   playerDisplayName?: string;
+  playerOutfit?: {color: string; pantsColor: string; hat: HatStyle};
+  matchDurationSec?: number;
+  arenaId?: ArenaId;
+  onPlayerKo?: (streak: number) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useInput(containerRef, {enabled: true, externalInputRef});
@@ -2295,6 +2728,10 @@ export function Game({
                   multiplayerClient={multiplayerClient}
                   localSlotIndex={localSlotIndex}
                   playerDisplayName={playerDisplayName}
+                  playerOutfit={playerOutfit}
+                  matchDurationSec={matchDurationSec}
+                  arenaId={arenaId}
+                  onPlayerKo={onPlayerKo}
                 />
               </Physics>
 

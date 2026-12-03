@@ -33,8 +33,16 @@ interface CrazyGamesSDKv3 {
       inviteParams?: Record<string, string>;
     }) => void;
     leftRoom?: () => void;
+    addJoinRoomListener?: (
+      listener: (inviteParams: Record<string, string>) => void,
+    ) => void;
+    removeJoinRoomListener?: (
+      listener: (inviteParams: Record<string, string>) => void,
+    ) => void;
     gameplayStart?: () => void;
     gameplayStop?: () => void;
+    loadingStart?: () => void;
+    loadingStop?: () => void;
     happytime?: () => void;
   };
   user?: {
@@ -184,11 +192,18 @@ export function hideCrazyGamesInviteButton(): void {
 
 export async function createCrazyGamesInviteLink(roomId: string): Promise<string> {
   const sdk = getRawSdk();
-  // Only use CrazyGames inviteLink when actually running on crazygames.com;
-  // in 'local' SDK mode it returns a placeholder URL, so return a working local ?roomId= link instead.
+  // Use CrazyGames inviteLink on CrazyGames & CrazyGames QA Tool;
+  // only fall back to local ?roomId= URL when running on localhost/LAN in 'local' mode.
+  const isLocalHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.hostname.startsWith('192.168.') ||
+      window.location.hostname.startsWith('10.'));
   if (
     sdkAvailable &&
-    sdk?.environment === 'crazygames' &&
+    !isLocalHost &&
+    sdk?.environment !== 'local' &&
     sdk?.game?.inviteLink
   ) {
     try {
@@ -206,6 +221,53 @@ export async function createCrazyGamesInviteLink(roomId: string): Promise<string
     return url.toString();
   }
   return `?roomId=${encodeURIComponent(roomId)}`;
+}
+
+export function addCrazyGamesJoinRoomListener(
+  onJoin: (roomId: string) => void,
+): () => void {
+  const sdk = getRawSdk();
+  if (!sdkAvailable || !sdk?.game?.addJoinRoomListener) {
+    return () => {};
+  }
+  const handler = (params: Record<string, string>) => {
+    const roomId = params?.roomId || params?.roomName || params?.room;
+    if (roomId && typeof roomId === 'string') {
+      onJoin(roomId.trim());
+    }
+  };
+  try {
+    sdk.game.addJoinRoomListener(handler);
+  } catch (err) {
+    console.warn('[CrazyGames] addJoinRoomListener failed:', err);
+  }
+  return () => {
+    try {
+      sdk.game.removeJoinRoomListener?.(handler);
+    } catch {
+      // ignore
+    }
+  };
+}
+
+export function notifyCrazyGamesLoadingStart(): void {
+  const sdk = getRawSdk();
+  if (!sdkAvailable || !sdk?.game?.loadingStart) return;
+  try {
+    sdk.game.loadingStart();
+  } catch {
+    // ignore
+  }
+}
+
+export function notifyCrazyGamesLoadingStop(): void {
+  const sdk = getRawSdk();
+  if (!sdkAvailable || !sdk?.game?.loadingStop) return;
+  try {
+    sdk.game.loadingStop();
+  } catch {
+    // ignore
+  }
 }
 
 export function notifyCrazyGamesGameplayStart(): void {

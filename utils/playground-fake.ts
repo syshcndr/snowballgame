@@ -260,7 +260,6 @@ export class FakePlaygroundSDK {
     console.log(`🛑 [Fake SDK] gameOver called.`);
     this._broadcast({type: 'GAME_OVER', lobbyId});
     this._triggerLobbyStatus('GAME_ENDED');
-    this._showMockLeaderboard();
   }
 
   pauseStateChanged(isPaused: boolean): void {

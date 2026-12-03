@@ -6,7 +6,121 @@ import {getConfig} from './constants';
 import type {PickupDef, SnowFortDef} from './types';
 import {createSeededRandom} from './utils';
 
-/** Strategic snow-mountain & ice-wall cover formations inside the Snow Bowl. */
+export type ArenaId =
+  | 'snow_bowl'
+  | 'frozen_lake'
+  | 'frost_fortress'
+  | 'aurora_night'
+  | 'alpine_village'
+  | 'glacier_maze';
+
+export interface ArenaThemeMeta {
+  id: ArenaId;
+  name: string;
+  tagline: string;
+  skyColor: string;
+  outerColor: string;
+  floorTint: string;
+  floorRoughness: number;
+  floorMetalness: number;
+  slippery: boolean;
+  radius: number;
+  sides: number; // 64 = circle, 8 = octagon, 6 = hexagon, 4 = square
+  shapeRotation: number;
+}
+
+export const ARENA_CATALOG: readonly ArenaThemeMeta[] = [
+  {
+    id: 'snow_bowl',
+    name: 'Snow Bowl',
+    tagline: 'Classic Circular Ring',
+    skyColor: '#bfe6ff',
+    outerColor: '#8fb6d8',
+    floorTint: '#ffffff',
+    floorRoughness: 0.85,
+    floorMetalness: 0.02,
+    slippery: false,
+    radius: 23,
+    sides: 64,
+    shapeRotation: 0,
+  },
+  {
+    id: 'frozen_lake',
+    name: 'Frozen Lake',
+    tagline: 'Huge Slippery Ice Rink',
+    skyColor: '#67b7e8',
+    outerColor: '#4f8bb8',
+    floorTint: '#bae6fd',
+    floorRoughness: 0.16,
+    floorMetalness: 0.28,
+    slippery: true,
+    radius: 26,
+    sides: 64,
+    shapeRotation: 0,
+  },
+  {
+    id: 'frost_fortress',
+    name: 'Frost Fortress',
+    tagline: 'Octagonal Castle Courtyard',
+    skyColor: '#fbcfe8',
+    outerColor: '#b99ec7',
+    floorTint: '#fde8f3',
+    floorRoughness: 0.88,
+    floorMetalness: 0.04,
+    slippery: false,
+    radius: 22,
+    sides: 8,
+    shapeRotation: Math.PI / 8,
+  },
+  {
+    id: 'aurora_night',
+    name: 'Aurora Night',
+    tagline: 'Hexagonal Northern Lights',
+    skyColor: '#1e2952',
+    outerColor: '#1e3a5f',
+    floorTint: '#99f6e4',
+    floorRoughness: 0.35,
+    floorMetalness: 0.22,
+    slippery: false,
+    radius: 21,
+    sides: 6,
+    shapeRotation: 0,
+  },
+  {
+    id: 'alpine_village',
+    name: 'Alpine Village',
+    tagline: 'Cozy Square Plaza & Swings',
+    skyColor: '#fde68a',
+    outerColor: '#d6b48c',
+    floorTint: '#fff7ed',
+    floorRoughness: 0.9,
+    floorMetalness: 0.02,
+    slippery: false,
+    radius: 24,
+    sides: 4,
+    shapeRotation: Math.PI / 4,
+  },
+  {
+    id: 'glacier_maze',
+    name: 'Glacier Maze',
+    tagline: 'Square Arctic Labyrinth',
+    skyColor: '#a5f3fc',
+    outerColor: '#67b7d1',
+    floorTint: '#cffafe',
+    floorRoughness: 0.22,
+    floorMetalness: 0.24,
+    slippery: true,
+    radius: 22,
+    sides: 4,
+    shapeRotation: Math.PI / 4,
+  },
+];
+
+export function getArenaMeta(arenaId: ArenaId): ArenaThemeMeta {
+  return ARENA_CATALOG.find((a) => a.id === arenaId) ?? ARENA_CATALOG[0];
+}
+
+/** Strategic snow-mountain & ice-wall cover formations for each arena. */
 export const SNOW_FORTS: readonly SnowFortDef[] = [
   {id: 'fort-nw', position: [-8.5, 0, -8.5], size: [3.6, 1.45, 1.5], rotationY: Math.PI / 4, isIce: false},
   {id: 'fort-ne', position: [8.5, 0, -8.5], size: [3.6, 1.45, 1.5], rotationY: -Math.PI / 4, isIce: false},
@@ -17,6 +131,60 @@ export const SNOW_FORTS: readonly SnowFortDef[] = [
   {id: 'fort-w', position: [-13.5, 0, 0], size: [1.5, 1.75, 4.2], rotationY: 0, isIce: true},
   {id: 'fort-e', position: [13.5, 0, 0], size: [1.5, 1.75, 4.2], rotationY: 0, isIce: true},
 ];
+
+export const ARENA_FORTS: Record<ArenaId, readonly SnowFortDef[]> = {
+  snow_bowl: SNOW_FORTS,
+  frozen_lake: [
+    {id: 'lake-c1', position: [-4.5, 0, 0], size: [1.6, 1.8, 4.8], rotationY: 0, isIce: true},
+    {id: 'lake-c2', position: [4.5, 0, 0], size: [1.6, 1.8, 4.8], rotationY: 0, isIce: true},
+    {id: 'lake-nw', position: [-11.5, 0, -10.5], size: [3.2, 1.7, 1.5], rotationY: Math.PI / 4, isIce: true},
+    {id: 'lake-ne', position: [11.5, 0, -10.5], size: [3.2, 1.7, 1.5], rotationY: -Math.PI / 4, isIce: true},
+    {id: 'lake-sw', position: [-11.5, 0, 10.5], size: [3.2, 1.7, 1.5], rotationY: -Math.PI / 4, isIce: true},
+    {id: 'lake-se', position: [11.5, 0, 10.5], size: [3.2, 1.7, 1.5], rotationY: Math.PI / 4, isIce: true},
+  ],
+  frost_fortress: [
+    {id: 'cit-n', position: [0, 0, -5.5], size: [5.0, 1.8, 1.6], rotationY: 0, isIce: false},
+    {id: 'cit-s', position: [0, 0, 5.5], size: [5.0, 1.8, 1.6], rotationY: 0, isIce: false},
+    {id: 'cit-w', position: [-6.5, 0, 0], size: [1.6, 1.75, 4.6], rotationY: 0, isIce: true},
+    {id: 'cit-e', position: [6.5, 0, 0], size: [1.6, 1.75, 4.6], rotationY: 0, isIce: true},
+    {id: 'bast-nw', position: [-12.5, 0, -11.0], size: [3.8, 1.6, 1.6], rotationY: Math.PI / 4, isIce: false},
+    {id: 'bast-ne', position: [12.5, 0, -11.0], size: [3.8, 1.6, 1.6], rotationY: -Math.PI / 4, isIce: false},
+    {id: 'bast-sw', position: [-12.5, 0, 11.0], size: [3.8, 1.6, 1.6], rotationY: -Math.PI / 4, isIce: false},
+    {id: 'bast-se', position: [12.5, 0, 11.0], size: [3.8, 1.6, 1.6], rotationY: Math.PI / 4, isIce: false},
+  ],
+  aurora_night: [
+    {id: 'aur-n', position: [0, 0, -7.2], size: [3.8, 1.9, 1.5], rotationY: 0, isIce: true},
+    {id: 'aur-s', position: [0, 0, 7.2], size: [3.8, 1.9, 1.5], rotationY: 0, isIce: true},
+    {id: 'aur-w', position: [-7.2, 0, 0], size: [1.5, 1.9, 3.8], rotationY: 0, isIce: true},
+    {id: 'aur-e', position: [7.2, 0, 0], size: [1.5, 1.9, 3.8], rotationY: 0, isIce: true},
+    {id: 'aur-nw', position: [-12.5, 0, -12.5], size: [2.8, 1.7, 1.5], rotationY: Math.PI / 4, isIce: true},
+    {id: 'aur-ne', position: [12.5, 0, -12.5], size: [2.8, 1.7, 1.5], rotationY: -Math.PI / 4, isIce: true},
+    {id: 'aur-sw', position: [-12.5, 0, 12.5], size: [2.8, 1.7, 1.5], rotationY: -Math.PI / 4, isIce: true},
+    {id: 'aur-se', position: [12.5, 0, 12.5], size: [2.8, 1.7, 1.5], rotationY: Math.PI / 4, isIce: true},
+  ],
+  alpine_village: [
+    {id: 'vil-1', position: [-6.5, 0, -6.5], size: [4.2, 1.75, 2.0], rotationY: 0, isIce: false},
+    {id: 'vil-2', position: [6.5, 0, -6.5], size: [4.2, 1.75, 2.0], rotationY: 0, isIce: false},
+    {id: 'vil-3', position: [-6.5, 0, 6.5], size: [4.2, 1.75, 2.0], rotationY: 0, isIce: false},
+    {id: 'vil-4', position: [6.5, 0, 6.5], size: [4.2, 1.75, 2.0], rotationY: 0, isIce: false},
+    {id: 'vil-w', position: [-14.0, 0, 0], size: [2.0, 1.6, 4.4], rotationY: 0, isIce: false},
+    {id: 'vil-e', position: [14.0, 0, 0], size: [2.0, 1.6, 4.4], rotationY: 0, isIce: false},
+  ],
+  glacier_maze: [
+    {id: 'mz-1', position: [0, 0, -4.2], size: [6.2, 1.85, 1.4], rotationY: 0, isIce: true},
+    {id: 'mz-2', position: [0, 0, 4.2], size: [6.2, 1.85, 1.4], rotationY: 0, isIce: true},
+    {id: 'mz-3', position: [-9.2, 0, -4.5], size: [1.4, 1.85, 5.2], rotationY: 0, isIce: true},
+    {id: 'mz-4', position: [9.2, 0, 4.5], size: [1.4, 1.85, 5.2], rotationY: 0, isIce: true},
+    {id: 'mz-5', position: [-9.2, 0, 7.5], size: [4.6, 1.75, 1.4], rotationY: 0, isIce: true},
+    {id: 'mz-6', position: [9.2, 0, -7.5], size: [4.6, 1.75, 1.4], rotationY: 0, isIce: true},
+    {id: 'mz-7', position: [0, 0, -12.5], size: [4.8, 1.75, 1.4], rotationY: 0, isIce: true},
+    {id: 'mz-8', position: [0, 0, 12.5], size: [4.8, 1.75, 1.4], rotationY: 0, isIce: true},
+  ],
+};
+
+export function getArenaForts(arenaId: ArenaId): readonly SnowFortDef[] {
+  return ARENA_FORTS[arenaId] ?? SNOW_FORTS;
+}
 
 /** Arena power-up pedestal locations. */
 export const PICKUP_DEFS: readonly PickupDef[] = [
@@ -331,8 +499,333 @@ function CartoonSnowMountainFort({fort}: {fort: SnowFortDef}) {
   );
 }
 
-export function SnowBowlEnvironment({paused}: {paused: boolean}) {
-  const arenaRadius = getConfig('arenaRadius');
+/** Animated theme-specific 3D landmarks & props for each arena. */
+function ArenaThemedProps({
+  arenaId,
+  paused,
+}: {
+  arenaId: ArenaId;
+  paused: boolean;
+}) {
+  const swing1Ref = useRef<THREE.Group>(null);
+  const swing2Ref = useRef<THREE.Group>(null);
+  const crystalSpinRef = useRef<THREE.Group>(null);
+  const auroraRef = useRef<THREE.Group>(null);
+  const bannerRefs = useRef<Array<THREE.Mesh | null>>([]);
+
+  useFrame(({clock}, delta) => {
+    if (paused) return;
+    const t = clock.getElapsedTime();
+    if (swing1Ref.current) {
+      swing1Ref.current.rotation.x = Math.sin(t * 2.1) * 0.42;
+    }
+    if (swing2Ref.current) {
+      swing2Ref.current.rotation.x = Math.sin(t * 2.1 + 1.4) * 0.38;
+    }
+    if (crystalSpinRef.current) {
+      crystalSpinRef.current.rotation.y += Math.min(delta, 0.05) * 0.9;
+      crystalSpinRef.current.position.y = 1.6 + Math.sin(t * 2.5) * 0.22;
+    }
+    if (auroraRef.current) {
+      auroraRef.current.rotation.y = Math.sin(t * 0.25) * 0.25;
+      auroraRef.current.position.y = 14 + Math.sin(t * 0.8) * 0.7;
+    }
+    for (let i = 0; i < bannerRefs.current.length; i++) {
+      const b = bannerRefs.current[i];
+      if (b) {
+        b.rotation.y = Math.sin(t * 3.2 + i) * 0.25;
+      }
+    }
+  });
+
+  if (arenaId === 'alpine_village') {
+    return (
+      <group>
+        {/* Animated Wooden Playground Swing Set (North-East Plaza) */}
+        <group position={[10.5, 0, -10.5]} rotation={[0, -Math.PI / 4, 0]}>
+          {/* A-Frame Wooden Legs */}
+          {[-1.5, 1.5].map((sx, idx) => (
+            <group key={idx} position={[sx, 0, 0]}>
+              <mesh position={[0, 1.45, -0.55]} rotation={[0.28, 0, 0]} castShadow>
+                <cylinderGeometry args={[0.09, 0.11, 3.1, 8]} />
+                <meshStandardMaterial color="#78350f" roughness={0.85} />
+              </mesh>
+              <mesh position={[0, 1.45, 0.55]} rotation={[-0.28, 0, 0]} castShadow>
+                <cylinderGeometry args={[0.09, 0.11, 3.1, 8]} />
+                <meshStandardMaterial color="#78350f" roughness={0.85} />
+              </mesh>
+            </group>
+          ))}
+          {/* Top Crossbar */}
+          <mesh position={[0, 2.85, 0]} rotation={[0, 0, Math.PI / 2]} castShadow>
+            <cylinderGeometry args={[0.1, 0.1, 3.4, 8]} />
+            <meshStandardMaterial color="#92400e" roughness={0.8} />
+          </mesh>
+          {/* Swinging Seat 1 */}
+          <group ref={swing1Ref} position={[-0.65, 2.8, 0]}>
+            <mesh position={[-0.28, -1.05, 0]}>
+              <cylinderGeometry args={[0.02, 0.02, 2.1, 4]} />
+              <meshStandardMaterial color="#e2e8f0" />
+            </mesh>
+            <mesh position={[0.28, -1.05, 0]}>
+              <cylinderGeometry args={[0.02, 0.02, 2.1, 4]} />
+              <meshStandardMaterial color="#e2e8f0" />
+            </mesh>
+            <mesh position={[0, -2.1, 0]} castShadow>
+              <boxGeometry args={[0.7, 0.08, 0.32]} />
+              <meshStandardMaterial color="#dc2626" roughness={0.5} />
+            </mesh>
+          </group>
+          {/* Swinging Seat 2 */}
+          <group ref={swing2Ref} position={[0.65, 2.8, 0]}>
+            <mesh position={[-0.28, -1.05, 0]}>
+              <cylinderGeometry args={[0.02, 0.02, 2.1, 4]} />
+              <meshStandardMaterial color="#e2e8f0" />
+            </mesh>
+            <mesh position={[0.28, -1.05, 0]}>
+              <cylinderGeometry args={[0.02, 0.02, 2.1, 4]} />
+              <meshStandardMaterial color="#e2e8f0" />
+            </mesh>
+            <mesh position={[0, -2.1, 0]} castShadow>
+              <boxGeometry args={[0.7, 0.08, 0.32]} />
+              <meshStandardMaterial color="#f59e0b" roughness={0.5} />
+            </mesh>
+          </group>
+        </group>
+
+        {/* Cozy Snow-Roofed Timber Cabins around the Plaza Perimeter */}
+        {[
+          [-19, 0, -19, Math.PI / 4],
+          [19, 0, 19, (-3 * Math.PI) / 4],
+          [-19, 0, 19, (3 * Math.PI) / 4],
+        ].map(([cx, cy, cz, rot], i) => (
+          <group key={i} position={[cx, cy, cz]} rotation={[0, rot, 0]}>
+            <mesh position={[0, 1.5, 0]} castShadow>
+              <boxGeometry args={[3.6, 3.0, 3.2]} />
+              <meshStandardMaterial color="#92400e" roughness={0.85} />
+            </mesh>
+            <mesh position={[0, 3.6, 0]} rotation={[0, Math.PI / 4, 0]} castShadow>
+              <coneGeometry args={[3.1, 2.0, 4]} />
+              <meshStandardMaterial color="#f8fafc" roughness={0.75} />
+            </mesh>
+            {/* Warm Glowing Cabin Window */}
+            <mesh position={[0, 1.55, 1.63]}>
+              <boxGeometry args={[1.1, 0.9, 0.08]} />
+              <meshStandardMaterial
+                color="#fef08a"
+                emissive="#f59e0b"
+                emissiveIntensity={1.2}
+              />
+            </mesh>
+          </group>
+        ))}
+
+        {/* Warm Vintage Street Lanterns */}
+        {[
+          [-11, 0, 0],
+          [11, 0, 0],
+          [0, 0, -11],
+          [0, 0, 11],
+        ].map(([lx, ly, lz], i) => (
+          <group key={i} position={[lx, ly, lz]}>
+            <mesh position={[0, 1.8, 0]} castShadow>
+              <cylinderGeometry args={[0.07, 0.1, 3.6, 8]} />
+              <meshStandardMaterial color="#1e293b" roughness={0.5} />
+            </mesh>
+            <mesh position={[0, 3.7, 0]}>
+              <sphereGeometry args={[0.26, 10, 10]} />
+              <meshStandardMaterial
+                color="#fef08a"
+                emissive="#f59e0b"
+                emissiveIntensity={1.6}
+              />
+            </mesh>
+          </group>
+        ))}
+      </group>
+    );
+  }
+
+  if (arenaId === 'frost_fortress') {
+    return (
+      <group>
+        {/* 4 Corner Castle Watchtowers with Waving Crimson Banners */}
+        {[
+          [-17.5, 0, -17.5],
+          [17.5, 0, -17.5],
+          [-17.5, 0, 17.5],
+          [17.5, 0, 17.5],
+        ].map(([tx, ty, tz], i) => (
+          <group key={i} position={[tx, ty, tz]}>
+            <mesh position={[0, 3.2, 0]} castShadow>
+              <cylinderGeometry args={[1.8, 2.1, 6.4, 8]} />
+              <meshStandardMaterial color="#cbd5e1" roughness={0.8} flatShading />
+            </mesh>
+            <mesh position={[0, 7.2, 0]} castShadow>
+              <coneGeometry args={[2.3, 2.4, 8]} />
+              <meshStandardMaterial color="#1d4ed8" roughness={0.5} />
+            </mesh>
+            {/* Waving Banner Flag */}
+            <mesh
+              ref={(el) => {
+                bannerRefs.current[i] = el;
+              }}
+              position={[0.7, 8.3, 0]}>
+              <boxGeometry args={[1.4, 0.65, 0.08]} />
+              <meshStandardMaterial
+                color="#ef4444"
+                emissive="#b91c1c"
+                emissiveIntensity={0.35}
+              />
+            </mesh>
+          </group>
+        ))}
+      </group>
+    );
+  }
+
+  if (arenaId === 'aurora_night') {
+    return (
+      <group>
+        {/* Overhead Glowing Northern Lights (Aurora Borealis) Ribbons */}
+        <group ref={auroraRef} position={[0, 14, 0]}>
+          {[-6, 0, 6].map((zOff, i) => (
+            <mesh
+              key={i}
+              position={[0, i * 1.4, zOff]}
+              rotation={[0.2, i * 0.4, 0]}>
+              <torusGeometry args={[16 + i * 2, 0.75, 8, 48, Math.PI]} />
+              <meshBasicMaterial
+                color={i === 1 ? '#34d399' : '#38bdf8'}
+                transparent
+                opacity={0.32}
+                side={THREE.DoubleSide}
+                depthWrite={false}
+              />
+            </mesh>
+          ))}
+        </group>
+
+        {/* 6 Glowing Crystal Obelisks at Hexagon Vertices */}
+        {Array.from({length: 6}).map((_, i) => {
+          const ang = (i * Math.PI * 2) / 6;
+          return (
+            <mesh
+              key={i}
+              position={[Math.cos(ang) * 18.5, 2.4, Math.sin(ang) * 18.5]}
+              castShadow>
+              <octahedronGeometry args={[1.1, 0]} />
+              <meshStandardMaterial
+                color="#34d399"
+                emissive="#10b981"
+                emissiveIntensity={1.1}
+                roughness={0.2}
+              />
+            </mesh>
+          );
+        })}
+      </group>
+    );
+  }
+
+  if (arenaId === 'frozen_lake') {
+    return (
+      <group>
+        {/* Floating Spinning Glacier Crystal Monument at Center */}
+        <group ref={crystalSpinRef} position={[0, 1.6, 0]}>
+          <mesh castShadow>
+            <octahedronGeometry args={[0.9, 0]} />
+            <meshStandardMaterial
+              color="#7dd3fc"
+              emissive="#0284c7"
+              emissiveIntensity={0.95}
+              metalness={0.4}
+              roughness={0.12}
+            />
+          </mesh>
+          <mesh rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[1.65, 0.08, 8, 32]} />
+            <meshStandardMaterial
+              color="#e0f2fe"
+              emissive="#38bdf8"
+              emissiveIntensity={0.8}
+            />
+          </mesh>
+        </group>
+      </group>
+    );
+  }
+
+  if (arenaId === 'glacier_maze') {
+    return (
+      <group>
+        {/* Overhead Glacial Ice Archways framing the Labyrinth */}
+        {[
+          [0, 0, -8.5, 0],
+          [0, 0, 8.5, 0],
+        ].map(([ax, ay, az, rot], i) => (
+          <group key={i} position={[ax, ay, az]} rotation={[0, rot, 0]}>
+            <mesh position={[-3.4, 2.4, 0]} castShadow>
+              <boxGeometry args={[0.9, 4.8, 0.9]} />
+              <meshStandardMaterial color="#38bdf8" roughness={0.22} metalness={0.15} />
+            </mesh>
+            <mesh position={[3.4, 2.4, 0]} castShadow>
+              <boxGeometry args={[0.9, 4.8, 0.9]} />
+              <meshStandardMaterial color="#38bdf8" roughness={0.22} metalness={0.15} />
+            </mesh>
+            <mesh position={[0, 4.6, 0]} castShadow>
+              <boxGeometry args={[7.8, 0.8, 1.0]} />
+              <meshStandardMaterial color="#bae6fd" roughness={0.25} />
+            </mesh>
+          </group>
+        ))}
+      </group>
+    );
+  }
+
+  // Snow Bowl default: 4 cheerful Snowman spectators around the rim
+  return (
+    <group>
+      {[
+        [-16.5, 0, -16.5, Math.PI / 4],
+        [16.5, 0, -16.5, -Math.PI / 4],
+        [-16.5, 0, 16.5, (3 * Math.PI) / 4],
+        [16.5, 0, 16.5, (-3 * Math.PI) / 4],
+      ].map(([sx, sy, sz, rot], i) => (
+        <group key={i} position={[sx, sy, sz]} rotation={[0, rot, 0]}>
+          <mesh position={[0, 0.55, 0]} castShadow>
+            <sphereGeometry args={[0.62, 12, 10]} />
+            <meshStandardMaterial color="#f8fafc" roughness={0.85} />
+          </mesh>
+          <mesh position={[0, 1.3, 0]} castShadow>
+            <sphereGeometry args={[0.45, 12, 10]} />
+            <meshStandardMaterial color="#ffffff" roughness={0.85} />
+          </mesh>
+          <mesh position={[0, 1.88, 0]} castShadow>
+            <sphereGeometry args={[0.3, 12, 10]} />
+            <meshStandardMaterial color="#ffffff" roughness={0.85} />
+          </mesh>
+          {/* Carrot Nose */}
+          <mesh position={[0, 1.88, 0.34]} rotation={[Math.PI / 2, 0, 0]}>
+            <coneGeometry args={[0.07, 0.28, 8]} />
+            <meshStandardMaterial color="#f97316" roughness={0.6} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+}
+
+export function SnowBowlEnvironment({
+  paused,
+  arenaId = 'snow_bowl',
+}: {
+  paused: boolean;
+  arenaId?: ArenaId;
+}) {
+  const arenaMeta = getArenaMeta(arenaId);
+  const arenaRadius = arenaMeta.radius || getConfig('arenaRadius');
+  const activeForts = getArenaForts(arenaId);
   const skyColor = getConfig('backgroundColor');
   const snowTexture = useMemo(() => createSnowBowlTexture(), []);
 
@@ -502,20 +995,31 @@ export function SnowBowlEnvironment({paused}: {paused: boolean}) {
   return (
     <group>
       {/* Flat physical ground slab (>= 0.5 thick) for stable Rapier stepping */}
-      <RigidBody type="fixed" name="snow-floor" friction={0.8} colliders={false}>
+      <RigidBody type="fixed" name="snow-floor" friction={arenaMeta.slippery ? 0.25 : 0.8} colliders={false}>
         <CuboidCollider args={[arenaRadius + 4, 0.5, arenaRadius + 4]} position={[0, -0.5, 0]} />
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
-          <circleGeometry args={[arenaRadius + 1.6, 64]} />
-          <meshStandardMaterial map={snowTexture} roughness={0.85} metalness={0.02} />
+        <mesh
+          rotation={[-Math.PI / 2, 0, arenaMeta.shapeRotation]}
+          position={[0, 0, 0]}
+          receiveShadow>
+          <circleGeometry args={[arenaRadius + 1.6, arenaMeta.sides]} />
+          <meshStandardMaterial
+            map={snowTexture}
+            color={arenaMeta.floorTint}
+            roughness={arenaMeta.floorRoughness}
+            metalness={arenaMeta.floorMetalness}
+          />
         </mesh>
       </RigidBody>
+
+      {/* Theme-Specific Animated Landmarks & Props (Swings, Cabins, Towers, Aurora, Fountain, Arches) */}
+      <ArenaThemedProps arenaId={arenaId} paused={paused} />
 
       {/* Undulated outer Snow Bowl slopes & horizon skirt */}
       <mesh
         geometry={outerBowlGeometry}
         rotation={[-Math.PI / 2, 0, 0]}
         receiveShadow>
-        <meshStandardMaterial color="#8fb6d8" roughness={0.95} />
+        <meshStandardMaterial color={arenaMeta.outerColor} roughness={0.95} />
       </mesh>
 
       {/* Seamless Physics Boundary Colliders (no intersecting visual box faces) */}
@@ -604,7 +1108,7 @@ export function SnowBowlEnvironment({paused}: {paused: boolean}) {
       ))}
 
       {/* Interior Cover Formations: Cartoonish Ice Walls & Small Mountains of Snow */}
-      {SNOW_FORTS.map((fort) =>
+      {activeForts.map((fort) =>
         fort.isIce ? (
           <CartoonIceWallFort key={fort.id} fort={fort} />
         ) : (
