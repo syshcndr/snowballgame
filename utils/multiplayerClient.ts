@@ -160,6 +160,20 @@ export function prewarmMultiplayerServer(): void {
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
   private url: string;
+  private intentionalClose = false;
+  private reconnectTimer: number | null = null;
+  private pingTimer: number | null = null;
+  private reconnectAttempts = 0;
+  private lastJoinPayload: {
+    name: string;
+    roomId: string;
+    isPrivate?: boolean;
+    durationSec?: number;
+    arenaId?: string;
+    outfit?: {color: string; pantsColor: string; hat: string};
+  } | null = null;
+  private visibilityHandler: (() => void) | null = null;
+
   public session: RoomSessionInfo | null = null;
   public latestSnapshot: NetSnapshot | null = null;
   public pendingEvents: NetGameEvent[] = [];
@@ -176,6 +190,104 @@ export class MultiplayerClient {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
+  private clearTimers(): void {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  private startKeepAlive(): void {
+    if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
+    this.pingTimer = window.setInterval(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        try {
+          this.ws.send(JSON.stringify({type: 'ping'}));
+        } catch {
+          // ignore
+        }
+      }
+    }, 12_000);
+  }
+
+  private attachVisibilityReconnect(): void {
+    if (this.visibilityHandler || typeof document === 'undefined') return;
+    this.visibilityHandler = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        !this.intentionalClose &&
+        this.lastJoinPayload &&
+        (!this.ws || this.ws.readyState !== WebSocket.OPEN)
+      ) {
+        this.reconnectAttempts = 0;
+        this.scheduleReconnect(150);
+      }
+    };
+    document.addEventListener('visibilitychange', this.visibilityHandler);
+    window.addEventListener('focus', this.visibilityHandler);
+    window.addEventListener('online', this.visibilityHandler);
+  }
+
+  private detachVisibilityReconnect(): void {
+    if (!this.visibilityHandler || typeof document === 'undefined') return;
+    document.removeEventListener('visibilitychange', this.visibilityHandler);
+    window.removeEventListener('focus', this.visibilityHandler);
+    window.removeEventListener('online', this.visibilityHandler);
+    this.visibilityHandler = null;
+  }
+
+  private scheduleReconnect(delayMs?: number): void {
+    if (this.intentionalClose || !this.lastJoinPayload) return;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
+    // If tab is hidden (e.g. user is in WhatsApp), wait until they return without burning attempts
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return;
+    }
+
+    this.reconnectAttempts += 1;
+    if (this.reconnectAttempts > 8) {
+      this.session = null;
+      this.lastJoinPayload = null;
+      this.detachVisibilityReconnect();
+      this.onDisconnect?.('Disconnected from multiplayer server.');
+      return;
+    }
+
+    const wait =
+      delayMs ?? Math.min(4000, 700 * Math.pow(1.4, this.reconnectAttempts - 1));
+    if (this.session) {
+      this.onRoomUpdate?.(this.session, 'RECONNECTING TO ROOM...');
+    }
+
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.intentionalClose || !this.lastJoinPayload) return;
+      const saved = this.lastJoinPayload;
+      this.openSocket(
+        {
+          mode: 'join_room',
+          name: saved.name,
+          roomId: saved.roomId,
+          isPrivate: saved.isPrivate,
+          durationSec: saved.durationSec,
+          arenaId: saved.arenaId,
+          outfit: saved.outfit,
+        },
+        true,
+      ).catch(() => {
+        this.scheduleReconnect();
+      });
+    }, wait);
+  }
+
   public connectAndJoin(options: {
     mode: 'quick_join' | 'create_room' | 'join_room';
     name: string;
@@ -186,14 +298,31 @@ export class MultiplayerClient {
     outfit?: {color: string; pantsColor: string; hat: string};
   }): Promise<RoomSessionInfo> {
     this.disconnect();
+    this.intentionalClose = false;
+    this.reconnectAttempts = 0;
+    this.attachVisibilityReconnect();
+    return this.openSocket(options, false);
+  }
 
+  private openSocket(
+    options: {
+      mode: 'quick_join' | 'create_room' | 'join_room';
+      name: string;
+      roomId?: string;
+      isPrivate?: boolean;
+      durationSec?: number;
+      arenaId?: string;
+      outfit?: {color: string; pantsColor: string; hat: string};
+    },
+    isReconnect: boolean,
+  ): Promise<RoomSessionInfo> {
     return new Promise<RoomSessionInfo>((resolve, reject) => {
       let settled = false;
       const ws = new WebSocket(this.url);
       this.ws = ws;
 
       const wakeNotice = window.setTimeout(() => {
-        if (!settled) {
+        if (!settled && !isReconnect) {
           this.onStatus?.('Waking up multiplayer server...');
         }
       }, 2800);
@@ -213,10 +342,11 @@ export class MultiplayerClient {
             ),
           );
         }
-      }, 25000);
+      }, isReconnect ? 10_000 : 25_000);
 
       ws.onopen = () => {
         window.clearTimeout(wakeNotice);
+        this.startKeepAlive();
         ws.send(
           JSON.stringify({
             type: options.mode,
@@ -245,14 +375,22 @@ export class MultiplayerClient {
 
       ws.onclose = () => {
         window.clearTimeout(wakeNotice);
+        if (this.pingTimer !== null) {
+          window.clearInterval(this.pingTimer);
+          this.pingTimer = null;
+        }
         if (!settled) {
           settled = true;
           window.clearTimeout(timeout);
           reject(new Error('Disconnected before joining room.'));
         } else if (this.ws === ws) {
           this.ws = null;
-          this.session = null;
-          this.onDisconnect?.('Disconnected from multiplayer server.');
+          if (!this.intentionalClose && this.lastJoinPayload) {
+            this.scheduleReconnect();
+          } else {
+            this.session = null;
+            this.onDisconnect?.('Disconnected from multiplayer server.');
+          }
         }
       };
 
@@ -263,6 +401,8 @@ export class MultiplayerClient {
         } catch {
           return;
         }
+
+        if (msg.type === 'pong') return;
 
         if (msg.type === 'error') {
           if (!settled) {
@@ -285,6 +425,15 @@ export class MultiplayerClient {
             roundNumber: msg.roundNumber ?? 1,
           };
           this.session = info;
+          this.reconnectAttempts = 0;
+          this.lastJoinPayload = {
+            name: options.name,
+            roomId: info.roomId,
+            isPrivate: info.isPrivate,
+            durationSec: options.durationSec,
+            arenaId: info.arenaId,
+            outfit: options.outfit,
+          };
           this.latestSnapshot = {
             timeLeft: msg.timeLeft ?? 300,
             launchTimer: msg.launchTimer ?? 1.6,
@@ -299,7 +448,7 @@ export class MultiplayerClient {
             window.clearTimeout(timeout);
             resolve(info);
           }
-          this.onRoomUpdate?.(info);
+          this.onRoomUpdate?.(info, isReconnect ? 'RECONNECTED!' : undefined);
           return;
         }
 
@@ -378,6 +527,10 @@ export class MultiplayerClient {
   }
 
   public leaveRoom(): void {
+    this.intentionalClose = true;
+    this.lastJoinPayload = null;
+    this.clearTimers();
+    this.detachVisibilityReconnect();
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify({type: 'leave_room'}));
@@ -389,6 +542,9 @@ export class MultiplayerClient {
   }
 
   public disconnect(): void {
+    this.intentionalClose = true;
+    this.clearTimers();
+    this.detachVisibilityReconnect();
     if (this.ws) {
       const old = this.ws;
       this.ws = null;
@@ -399,6 +555,7 @@ export class MultiplayerClient {
       }
     }
     this.session = null;
+    this.lastJoinPayload = null;
     this.latestSnapshot = null;
     this.pendingEvents.length = 0;
   }

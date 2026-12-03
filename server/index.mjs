@@ -902,6 +902,11 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (msg.type === 'ping') {
+      sendJson(ws, {type: 'pong'});
+      return;
+    }
+
     if (msg.type === 'quick_join') {
       if (currentRoom) {
         removePlayerFromRoom(currentRoom, currentSlot);
@@ -1076,7 +1081,8 @@ setInterval(() => {
   const dt = Math.min(0.1, (now - lastSimTime) / 1000);
   lastSimTime = now;
   for (const [id, room] of rooms.entries()) {
-    if (room.emptySince && now - room.emptySince > 30_000) {
+    // Keep empty rooms alive for 3 minutes so players switching to WhatsApp to share invites don't lose their room
+    if (room.emptySince && now - room.emptySince > 180_000) {
       rooms.delete(id);
       continue;
     }

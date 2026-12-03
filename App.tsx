@@ -688,8 +688,47 @@ export default function App() {
               ? 'gap-1.5 px-2 py-1 min-h-[34px]'
               : 'gap-2 px-3 py-1.5 min-h-[48px]'
           }`}>
-          {/* Left HUD: Active Power-Ups & Online Room Badge */}
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1 pr-24 sm:pr-32">
+          {/* Left HUD: Online Room ID & Active Power-Ups */}
+          <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 min-w-0 flex-1 pr-20 sm:pr-32">
+            {/* Online Room ID Badge & Invite Link Button (Always First & Clearly Labeled) */}
+            {roomSession && (
+              <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                <div
+                  title="Share this Room ID with friends"
+                  className={`flex items-center gap-1 rounded-lg bg-emerald-950/90 border border-emerald-400/60 text-emerald-100 font-extrabold whitespace-nowrap ${
+                    isCompactHud
+                      ? 'px-1.5 py-0.5 text-[10px]'
+                      : 'px-2 py-0.5 text-xs'
+                  }`}>
+                  <Globe size={isCompactHud ? 10 : 12} className="text-emerald-300 shrink-0" />
+                  <span className="text-emerald-300/90">ROOM</span>
+                  <span className="tracking-wider select-all text-white">
+                    {roomSession.roomId}
+                  </span>
+                  <span className="text-emerald-300/80 tabular-nums">
+                    ({roomSession.humanCount}/{roomSession.maxPlayers})
+                  </span>
+                </div>
+                {roomSession.humanCount < roomSession.maxPlayers && (
+                  <button
+                    type="button"
+                    onClick={handleCopyInviteLink}
+                    className={`flex items-center gap-1 rounded-lg bg-sky-600/90 hover:bg-sky-500 border border-sky-300/60 text-white font-bold whitespace-nowrap transition-colors ${
+                      isCompactHud
+                        ? 'px-1.5 py-0.5 text-[10px]'
+                        : 'px-2 py-0.5 text-[11px]'
+                    }`}>
+                    {copiedInvite ? (
+                      <Check size={isCompactHud ? 10 : 12} />
+                    ) : (
+                      <Copy size={isCompactHud ? 10 : 12} />
+                    )}
+                    <span>{copiedInvite ? 'Copied!' : 'Invite'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Active Power-Up & Storm Pills */}
             {(hud.playerTripleLeft ?? 0) > 0 && (
               <div className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-950/90 border border-cyan-400/70 text-cyan-200 text-[11px] font-black whitespace-nowrap">
@@ -712,28 +751,6 @@ export default function App() {
             {hud.stormActive && (
               <div className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-950/90 border border-sky-400 text-sky-200 text-[11px] font-black whitespace-nowrap animate-pulse">
                 <span>❄️ STORM</span>
-              </div>
-            )}
-
-            {/* Online Room Badge & CrazyGames Invite Link Button */}
-            {roomSession && (
-              <div className="flex items-center gap-1.5">
-                <div className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-950/90 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold whitespace-nowrap">
-                  <Globe size={12} className="text-emerald-300 shrink-0" />
-                  <span>{roomSession.roomId}</span>
-                  <span className="text-emerald-300/80 tabular-nums">
-                    {roomSession.humanCount}/{roomSession.maxPlayers}
-                  </span>
-                </div>
-                {roomSession.humanCount < roomSession.maxPlayers && (
-                  <button
-                    type="button"
-                    onClick={handleCopyInviteLink}
-                    className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-600/90 hover:bg-sky-500 border border-sky-300/60 text-white text-[11px] font-bold whitespace-nowrap transition-colors">
-                    {copiedInvite ? <Check size={12} /> : <Copy size={12} />}
-                    <span>{copiedInvite ? 'Copied!' : 'Invite'}</span>
-                  </button>
-                )}
               </div>
             )}
           </div>
@@ -1576,6 +1593,25 @@ export default function App() {
             <h2 className="text-3xl sm:text-4xl [@media(max-height:450px)]:text-2xl leading-tight font-black text-sky-300 text-center">
               GAME MENU
             </h2>
+
+            {roomSession && (
+              <div className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-950/80 border border-emerald-400/50">
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-extrabold text-emerald-200">
+                  <Globe size={15} className="text-emerald-300 shrink-0" />
+                  <span>ROOM ID:</span>
+                  <span className="text-white tracking-widest select-all">
+                    {roomSession.roomId}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyInviteLink}
+                  className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1 transition-colors shrink-0">
+                  {copiedInvite ? <Check size={12} /> : <Copy size={12} />}
+                  <span>{copiedInvite ? 'Copied!' : 'Invite'}</span>
+                </button>
+              </div>
+            )}
 
             {/* ONLY Resume is full-width */}
             <button
