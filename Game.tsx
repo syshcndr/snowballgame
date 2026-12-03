@@ -238,6 +238,7 @@ interface FighterViewProps {
   initialPos: [number, number, number];
   animState: 'idle' | 'walk' | 'run' | 'action';
   showLabels: boolean;
+  isCompactMobile: boolean;
   onMountRefs: (
     id: string,
     body: RapierRigidBody | null,
@@ -262,6 +263,7 @@ const FighterRigView = React.memo(function FighterRigView({
   initialPos,
   animState,
   showLabels,
+  isCompactMobile,
   onMountRefs,
   onMountHpBar,
   onMountRankEl,
@@ -364,19 +366,33 @@ const FighterRigView = React.memo(function FighterRigView({
           />
         </mesh>
 
-        {/* World-Space Name + Rank + HP Bar (strictly hidden on menus/overlays) */}
+        {/* World-Space Name + Rank + HP Bar (smaller for local player on mobile; rivals unchanged) */}
         {showLabels && (
-          <Html position={[0, 2.48, 0]} center zIndexRange={[10, 0]} distanceFactor={17}>
+          <Html
+            position={[0, isPlayer && isCompactMobile ? 2.22 : 2.48, 0]}
+            center
+            zIndexRange={[10, 0]}
+            distanceFactor={isPlayer && isCompactMobile ? 10.5 : 17}>
             <div
               ref={setLabelWrapEl}
-              className="pointer-events-none select-none flex flex-col items-center gap-1 whitespace-nowrap">
-              <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-950/85 border border-white/40 text-xs font-extrabold text-white shadow-md">
+              className={`pointer-events-none select-none flex flex-col items-center whitespace-nowrap ${
+                isPlayer && isCompactMobile ? 'gap-0.5' : 'gap-1'
+              }`}>
+              <div
+                className={`flex items-center rounded-full bg-slate-950/85 border border-white/40 font-extrabold text-white shadow-md ${
+                  isPlayer && isCompactMobile
+                    ? 'gap-1 px-1.5 py-0.5 text-[9px]'
+                    : 'gap-1.5 px-2.5 py-0.5 text-xs'
+                }`}>
                 <span ref={setRankEl} className="text-amber-300">
                   #1
                 </span>
                 <span ref={setNameEl}>{isPlayer ? 'YOU' : name}</span>
               </div>
-              <div className="w-20 h-2.5 rounded-full bg-slate-950/95 overflow-hidden border border-white/40 shadow">
+              <div
+                className={`rounded-full bg-slate-950/95 overflow-hidden border border-white/40 shadow ${
+                  isPlayer && isCompactMobile ? 'w-12 h-1.5' : 'w-20 h-2.5'
+                }`}>
                 <div
                   ref={setHpBarEl}
                   className="h-full transition-all duration-100"
@@ -2269,6 +2285,7 @@ function Scene({
           initialPos={SPAWN_CORNERS[cfg.spawnIndex] as [number, number, number]}
           animState={animStates[cfg.id] ?? 'idle'}
           showLabels={!isPaused}
+          isCompactMobile={size.width < 820 || size.height < 520}
           onMountRefs={handleMountFighterRefs}
           onMountHpBar={handleMountHpBar}
           onMountRankEl={handleMountRankEl}
