@@ -5,6 +5,13 @@ import * as THREE from 'three';
 import {getConfig} from './constants';
 import type {PickupDef, SnowFortDef} from './types';
 import {createSeededRandom} from './utils';
+import {
+  createArcticOceanMaterial,
+  createArenaPbrMaps,
+  createAuroraRibbonMaterial,
+  createSkyDomeMaterial,
+  createSoftGlowTexture,
+} from './utils/sceneRealism';
 
 export type ArenaId =
   | 'snow_bowl'
@@ -767,8 +774,35 @@ function HazeWall({
   );
 }
 
-/** Drifting winter snowfall instanced particles. */
-const SNOW_COUNT = 220;
+/** Atmospheric sky dome with Rayleigh gradient, sun/moon halo, drifting clouds & stars. */
+function AtmosphericSkyDome({
+  arenaId,
+  paused,
+}: {
+  arenaId: ArenaId;
+  paused: boolean;
+}) {
+  const mat = useMemo(() => createSkyDomeMaterial(arenaId), [arenaId]);
+  useEffect(() => {
+    return () => {
+      mat.dispose();
+    };
+  }, [mat]);
+
+  useFrame((_, delta) => {
+    if (paused) return;
+    mat.uniforms.uTime.value += Math.min(delta, 0.05);
+  });
+
+  return (
+    <mesh material={mat} frustumCulled={false}>
+      <sphereGeometry args={[210, 32, 20]} />
+    </mesh>
+  );
+}
+
+/** Drifting wind-driven winter snowfall instanced particles with tumbling rotation. */
+const SNOW_COUNT = 440;
 const _snowDummy = new THREE.Object3D();
 
 function SnowfallParticles({paused}: {paused: boolean}) {
@@ -776,12 +810,15 @@ function SnowfallParticles({paused}: {paused: boolean}) {
   const flakes = useMemo(() => {
     const rng = createSeededRandom(9941);
     return Array.from({length: SNOW_COUNT}, () => ({
-      x: (rng() - 0.5) * 64,
-      y: rng() * 18 + 1,
-      z: (rng() - 0.5) * 64,
-      speed: 1.6 + rng() * 2.2,
+      x: (rng() - 0.5) * 76,
+      y: rng() * 22 + 0.5,
+      z: (rng() - 0.5) * 76,
+      speed: 1.4 + rng() * 2.4,
       drift: rng() * Math.PI * 2,
-      scale: 0.06 + rng() * 0.08,
+      windFactor: 0.6 + rng() * 0.9,
+      spinX: (rng() - 0.5) * 3.0,
+      spinZ: (rng() - 0.5) * 3.0,
+      scale: 0.045 + rng() * 0.085,
     }));
   }, []);
 
@@ -790,18 +827,26 @@ function SnowfallParticles({paused}: {paused: boolean}) {
     if (!mesh || paused) return;
     const dt = Math.min(delta, 0.1);
     const t = clock.getElapsedTime();
+    // Subtle swirling winter wind gust
+    const windX = (0.7 + Math.sin(t * 0.35) * 0.55) * dt;
+    const windZ = (0.35 + Math.cos(t * 0.28) * 0.4) * dt;
     for (let i = 0; i < SNOW_COUNT; i++) {
       const f = flakes[i];
       f.y -= f.speed * dt;
-      if (f.y < 0.1) {
-        f.y = 18;
+      f.x += windX * f.windFactor;
+      f.z += windZ * f.windFactor;
+      if (f.y < 0.08) {
+        f.y = 21.5;
       }
+      if (f.x > 38) f.x = -38;
+      if (f.z > 38) f.z = -38;
       _snowDummy.position.set(
-        f.x + Math.sin(t * 0.9 + f.drift) * 0.8,
+        f.x + Math.sin(t * 1.1 + f.drift) * 0.7,
         f.y,
-        f.z + Math.cos(t * 0.7 + f.drift) * 0.8,
+        f.z + Math.cos(t * 0.85 + f.drift) * 0.7,
       );
-      _snowDummy.scale.setScalar(f.scale);
+      _snowDummy.rotation.set(t * f.spinX, f.drift, t * f.spinZ);
+      _snowDummy.scale.set(f.scale, f.scale * 0.45, f.scale);
       _snowDummy.updateMatrix();
       mesh.setMatrixAt(i, _snowDummy.matrix);
     }
@@ -813,8 +858,8 @@ function SnowfallParticles({paused}: {paused: boolean}) {
       ref={meshRef}
       args={[undefined, undefined, SNOW_COUNT]}
       frustumCulled={false}>
-      <icosahedronGeometry args={[1, 0]} />
-      <meshBasicMaterial color="#e0f2fe" transparent opacity={0.62} />
+      <octahedronGeometry args={[1, 0]} />
+      <meshBasicMaterial color="#f0f9ff" transparent opacity={0.72} depthWrite={false} />
     </instancedMesh>
   );
 }
@@ -823,7 +868,7 @@ function SnowfallParticles({paused}: {paused: boolean}) {
    THEME-SPECIFIC COVER OBSTACLES (ALL SHARE EXACT COLLIDER FOOTPRINTS)
    ========================================================================= */
 
-/** Snow Bowl: Sculpted Ice Wall fort. */
+/** Snow Bowl: Sculpted Translucent Glacial Ice Wall fort. */
 function CartoonIceWallFort({fort}: {fort: SnowFortDef}) {
   const longAxisX = fort.size[0] >= fort.size[2];
   const length = longAxisX ? fort.size[0] : fort.size[2];
@@ -832,29 +877,47 @@ function CartoonIceWallFort({fort}: {fort: SnowFortDef}) {
   const rotY = longAxisX ? fort.rotationY : fort.rotationY + Math.PI / 2;
 
   const shards = [
-    {x: -length * 0.34, z: 0.06, r: 0.48, h: height * 0.84, tilt: 0.08, tint: '#4cb5e6'},
-    {x: -length * 0.14, z: -0.05, r: 0.58, h: height * 1.06, tilt: -0.05, tint: '#67c8f5'},
-    {x: length * 0.04, z: 0.04, r: 0.62, h: height * 1.15, tilt: 0.04, tint: '#3aa2d6'},
-    {x: length * 0.22, z: -0.04, r: 0.54, h: height * 0.98, tilt: -0.07, tint: '#7bd3fa'},
-    {x: length * 0.38, z: 0.05, r: 0.44, h: height * 0.78, tilt: 0.09, tint: '#54bde8'},
+    {x: -length * 0.34, z: 0.06, r: 0.48, h: height * 0.84, tilt: 0.08, tint: '#38bdf8'},
+    {x: -length * 0.14, z: -0.05, r: 0.58, h: height * 1.06, tilt: -0.05, tint: '#7dd3fc'},
+    {x: length * 0.04, z: 0.04, r: 0.62, h: height * 1.15, tilt: 0.04, tint: '#0ea5e9'},
+    {x: length * 0.22, z: -0.04, r: 0.54, h: height * 0.98, tilt: -0.07, tint: '#bae6fd'},
+    {x: length * 0.38, z: 0.05, r: 0.44, h: height * 0.78, tilt: 0.09, tint: '#38bdf8'},
   ];
 
   return (
     <RigidBody type="fixed" position={fort.position} rotation={[0, rotY, 0]} colliders={false}>
       <CuboidCollider args={[length / 2, height / 2, depth / 2]} position={[0, height / 2, 0]} />
-      <mesh position={[0, 0.14, 0]} scale={[length * 0.52, 0.3, depth * 0.65]} receiveShadow castShadow>
-        <dodecahedronGeometry args={[1, 1]} />
-        <meshStandardMaterial color="#b9d6ee" roughness={0.92} flatShading />
+      {/* Packed snowdrift base */}
+      <mesh position={[0, 0.15, 0]} scale={[length * 0.54, 0.32, depth * 0.7]} receiveShadow castShadow>
+        <dodecahedronGeometry args={[1, 2]} />
+        <meshStandardMaterial color="#e2eef8" roughness={0.88} />
       </mesh>
       {shards.map((s, idx) => (
         <group key={idx} position={[s.x, 0.12, s.z]} rotation={[0, idx * 0.7, s.tilt]}>
           <mesh position={[0, s.h * 0.48, 0]} scale={[1, 1, (depth * 0.46) / s.r]} castShadow receiveShadow>
             <coneGeometry args={[s.r, s.h, 6]} />
-            <meshStandardMaterial color={s.tint} roughness={0.28} metalness={0.14} flatShading />
+            <meshPhysicalMaterial
+              color={s.tint}
+              roughness={0.14}
+              metalness={0.08}
+              clearcoat={1}
+              clearcoatRoughness={0.08}
+              transparent
+              opacity={0.9}
+              flatShading
+            />
           </mesh>
           <mesh position={[0, s.h * 0.74, 0]} scale={[0.62, 0.48, (depth * 0.3) / s.r]}>
             <coneGeometry args={[s.r, s.h * 0.7, 6]} />
-            <meshStandardMaterial color="#bae6fd" roughness={0.22} metalness={0.1} flatShading />
+            <meshPhysicalMaterial
+              color="#e0f2fe"
+              roughness={0.12}
+              metalness={0.05}
+              clearcoat={1}
+              transparent
+              opacity={0.82}
+              flatShading
+            />
           </mesh>
         </group>
       ))}
@@ -862,34 +925,34 @@ function CartoonIceWallFort({fort}: {fort: SnowFortDef}) {
   );
 }
 
-/** Snow Bowl: Small Snow Mountain cover formation. */
+/** Snow Bowl: Sculpted Alpine Snowdrift Mound cover formation. */
 function CartoonSnowMountainFort({fort}: {fort: SnowFortDef}) {
   const length = fort.size[0];
   const depth = fort.size[2];
   const height = fort.size[1];
 
   const peaks = [
-    {x: -length * 0.28, z: 0.08, r: 0.92, h: height * 0.88, color: '#9ec1df'},
-    {x: 0.0, z: -0.04, r: 1.15, h: height * 1.14, color: '#b4d2ec'},
-    {x: length * 0.28, z: 0.06, r: 0.88, h: height * 0.85, color: '#96bbda'},
+    {x: -length * 0.28, z: 0.08, r: 0.92, h: height * 0.88, color: '#d8e9f8'},
+    {x: 0.0, z: -0.04, r: 1.15, h: height * 1.12, color: '#edf5fc'},
+    {x: length * 0.28, z: 0.06, r: 0.88, h: height * 0.85, color: '#cfe3f5'},
   ];
 
   return (
     <RigidBody type="fixed" position={fort.position} rotation={[0, fort.rotationY, 0]} colliders={false}>
       <CuboidCollider args={[length / 2, height / 2, depth / 2]} position={[0, height / 2, 0]} />
-      <mesh position={[0, 0.22, 0]} scale={[length * 0.5, 0.38, depth * 0.62]} receiveShadow castShadow>
-        <icosahedronGeometry args={[1, 1]} />
-        <meshStandardMaterial color="#87aecf" roughness={0.94} flatShading />
+      <mesh position={[0, 0.22, 0]} scale={[length * 0.52, 0.4, depth * 0.66]} receiveShadow castShadow>
+        <icosahedronGeometry args={[1, 2]} />
+        <meshStandardMaterial color="#bdd6ec" roughness={0.9} />
       </mesh>
       {peaks.map((p, idx) => (
         <group key={idx} position={[p.x, 0, p.z]} rotation={[0, idx * 0.9, 0]}>
-          <mesh position={[0, p.h * 0.45, 0]} scale={[p.r, p.h * 0.6, depth * 0.52]} castShadow receiveShadow>
-            <dodecahedronGeometry args={[1, 0]} />
-            <meshStandardMaterial color={p.color} roughness={0.88} flatShading />
+          <mesh position={[0, p.h * 0.44, 0]} scale={[p.r, p.h * 0.58, depth * 0.54]} castShadow receiveShadow>
+            <dodecahedronGeometry args={[1, 2]} />
+            <meshStandardMaterial color={p.color} roughness={0.85} />
           </mesh>
-          <mesh position={[0, p.h * 0.8, 0]} scale={[p.r * 0.62, p.h * 0.38, depth * 0.34]} castShadow>
-            <dodecahedronGeometry args={[1, 0]} />
-            <meshStandardMaterial color="#cfe4f7" roughness={0.82} flatShading />
+          <mesh position={[0, p.h * 0.78, 0]} scale={[p.r * 0.64, p.h * 0.36, depth * 0.36]} castShadow>
+            <dodecahedronGeometry args={[1, 2]} />
+            <meshStandardMaterial color="#f8fbff" roughness={0.78} />
           </mesh>
         </group>
       ))}
@@ -951,24 +1014,46 @@ function StreetFort({fort, index}: {fort: SnowFortDef; index: number}) {
   return (
     <RigidBody type="fixed" position={fort.position} rotation={[0, rotY, 0]} colliders={false}>
       <CuboidCollider args={[length / 2, height / 2, depth / 2]} position={[0, height / 2, 0]} />
-      {/* Lower Car Chassis */}
+      {/* Lower Car Chassis with metallic clearcoat paint */}
       <mesh position={[0, 0.68, 0]} castShadow receiveShadow>
         <boxGeometry args={[length * 0.94, 0.76, depth * 0.88]} />
-        <meshStandardMaterial color={carColor} roughness={0.35} metalness={0.25} />
+        <meshPhysicalMaterial
+          color={carColor}
+          roughness={0.25}
+          metalness={0.35}
+          clearcoat={0.9}
+          clearcoatRoughness={0.1}
+        />
       </mesh>
       {/* Upper Cabin */}
       <mesh position={[-0.15, 1.32, 0]} castShadow receiveShadow>
         <boxGeometry args={[length * 0.54, 0.62, depth * 0.78]} />
-        <meshStandardMaterial color={carColor} roughness={0.35} metalness={0.2} />
+        <meshPhysicalMaterial
+          color={carColor}
+          roughness={0.25}
+          metalness={0.3}
+          clearcoat={0.9}
+          clearcoatRoughness={0.1}
+        />
       </mesh>
-      {/* Tinted Windshield & Side Windows */}
+      {/* Reflective Tinted Windshield & Side Windows */}
       <mesh position={[-0.15, 1.32, 0]}>
         <boxGeometry args={[length * 0.56, 0.46, depth * 0.72]} />
-        <meshStandardMaterial color="#1e293b" roughness={0.15} metalness={0.6} />
+        <meshPhysicalMaterial
+          color="#0f172a"
+          roughness={0.08}
+          metalness={0.7}
+          clearcoat={1}
+        />
       </mesh>
       <mesh position={[-0.15, 1.32, 0]}>
         <boxGeometry args={[length * 0.46, 0.46, depth * 0.8]} />
-        <meshStandardMaterial color="#1e293b" roughness={0.15} metalness={0.6} />
+        <meshPhysicalMaterial
+          color="#0f172a"
+          roughness={0.08}
+          metalness={0.7}
+          clearcoat={1}
+        />
       </mesh>
       {/* Snow Blanket on Car Roof & Hood */}
       <mesh position={[-0.15, 1.66, 0]} castShadow>
@@ -986,17 +1071,23 @@ function StreetFort({fort, index}: {fort: SnowFortDef; index: number}) {
           <meshStandardMaterial color="#fef08a" emissive="#f59e0b" emissiveIntensity={1.1} />
         </mesh>
       )}
-      {/* 4 Wheels */}
+      {/* 4 Wheels with Alloy Hubcaps */}
       {[
         [-length * 0.3, 0.32, depth * 0.44],
         [length * 0.3, 0.32, depth * 0.44],
         [-length * 0.3, 0.32, -depth * 0.44],
         [length * 0.3, 0.32, -depth * 0.44],
       ].map(([wx, wy, wz], wi) => (
-        <mesh key={wi} position={[wx, wy, wz]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-          <cylinderGeometry args={[0.32, 0.32, 0.22, 12]} />
-          <meshStandardMaterial color="#0f172a" roughness={0.85} />
-        </mesh>
+        <group key={wi} position={[wx, wy, wz]} rotation={[Math.PI / 2, 0, 0]}>
+          <mesh castShadow>
+            <cylinderGeometry args={[0.32, 0.32, 0.22, 16]} />
+            <meshStandardMaterial color="#0f172a" roughness={0.88} />
+          </mesh>
+          <mesh>
+            <cylinderGeometry args={[0.17, 0.17, 0.24, 12]} />
+            <meshStandardMaterial color="#cbd5e1" roughness={0.3} metalness={0.75} />
+          </mesh>
+        </group>
       ))}
       {/* Glowing Headlights & Red Taillights */}
       {[-depth * 0.3, depth * 0.3].map((lz, li) => (
@@ -1153,11 +1244,25 @@ function HockeyBarrierFort({fort}: {fort: SnowFortDef}) {
         <boxGeometry args={[length + 0.06, 0.14, depth * 0.82]} />
         <meshStandardMaterial color="#dc2626" roughness={0.4} />
       </mesh>
-      {/* Translucent Plexiglass Shield */}
+      {/* Translucent Physical Plexiglass Shield + Stanchion Posts */}
       <mesh position={[0, height * 0.95, 0]}>
-        <boxGeometry args={[length * 0.96, height * 0.38, 0.12]} />
-        <meshStandardMaterial color="#bae6fd" transparent opacity={0.42} roughness={0.1} metalness={0.2} />
+        <boxGeometry args={[length * 0.96, height * 0.38, 0.1]} />
+        <meshPhysicalMaterial
+          color="#e0f2fe"
+          transparent
+          opacity={0.34}
+          roughness={0.06}
+          metalness={0.1}
+          clearcoat={1}
+          clearcoatRoughness={0.05}
+        />
       </mesh>
+      {[-length * 0.45, 0, length * 0.45].map((px, pi) => (
+        <mesh key={pi} position={[px, height * 0.95, 0]}>
+          <boxGeometry args={[0.07, height * 0.4, 0.14]} />
+          <meshStandardMaterial color="#cbd5e1" roughness={0.35} metalness={0.65} />
+        </mesh>
+      ))}
     </RigidBody>
   );
 }
@@ -1178,32 +1283,99 @@ function ArenaThemedProps({
   const crystalSpinRef = useRef<THREE.Group>(null);
   const auroraRef = useRef<THREE.Group>(null);
   const bannerRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const torchRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const iceFloeRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const smokeRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const trafficRedRef = useRef<THREE.MeshStandardMaterial>(null);
+  const trafficYellowRef = useRef<THREE.MeshStandardMaterial>(null);
+  const trafficGreenRef = useRef<THREE.MeshStandardMaterial>(null);
+
   const extendingRoadTex = useMemo(
     () => (arenaId === 'alpine_village' ? createExtendingRoadTexture() : null),
     [arenaId],
   );
+  const oceanMat = useMemo(
+    () => (arenaId === 'glacier_maze' ? createArcticOceanMaterial() : null),
+    [arenaId],
+  );
+  const auroraMat = useMemo(
+    () => (arenaId === 'aurora_night' ? createAuroraRibbonMaterial() : null),
+    [arenaId],
+  );
+  const glowTex = useMemo(() => createSoftGlowTexture(), []);
+
   useEffect(() => {
     return () => {
       extendingRoadTex?.dispose();
+      oceanMat?.dispose();
+      auroraMat?.dispose();
+      glowTex.dispose();
     };
-  }, [extendingRoadTex]);
+  }, [extendingRoadTex, oceanMat, auroraMat, glowTex]);
 
   useFrame(({clock}, delta) => {
     if (paused) return;
+    const dt = Math.min(delta, 0.05);
     const t = clock.getElapsedTime();
+    if (oceanMat) {
+      oceanMat.uniforms.uTime.value = t;
+    }
+    if (auroraMat) {
+      auroraMat.uniforms.uTime.value = t;
+    }
     if (crystalSpinRef.current) {
-      crystalSpinRef.current.rotation.y += Math.min(delta, 0.05) * 0.9;
+      crystalSpinRef.current.rotation.y += dt * 0.9;
       crystalSpinRef.current.position.y = 1.6 + Math.sin(t * 2.5) * 0.22;
     }
     if (auroraRef.current) {
-      auroraRef.current.rotation.y = Math.sin(t * 0.25) * 0.25;
-      auroraRef.current.position.y = 14 + Math.sin(t * 0.8) * 0.7;
+      auroraRef.current.rotation.y = Math.sin(t * 0.18) * 0.18;
+      auroraRef.current.position.y = 15 + Math.sin(t * 0.65) * 0.6;
     }
     for (let i = 0; i < bannerRefs.current.length; i++) {
       const b = bannerRefs.current[i];
       if (b) {
-        b.rotation.y = Math.sin(t * 3.2 + i) * 0.25;
+        b.rotation.y = Math.sin(t * 3.4 + i * 1.3) * 0.28;
+        b.rotation.z = Math.cos(t * 2.6 + i) * 0.06;
       }
+    }
+    // Flickering medieval castle torches
+    for (let i = 0; i < torchRefs.current.length; i++) {
+      const f = torchRefs.current[i];
+      if (f) {
+        const flick = 0.88 + Math.sin(t * 14 + i * 2.3) * 0.14 + Math.cos(t * 23 + i) * 0.08;
+        f.scale.set(flick, flick * 1.25, flick);
+      }
+    }
+    // Gently bobbing arctic ice floes
+    for (let i = 0; i < iceFloeRefs.current.length; i++) {
+      const floe = iceFloeRefs.current[i];
+      if (floe) {
+        floe.position.y = -0.54 + Math.sin(t * 1.2 + i * 1.4) * 0.07;
+        floe.rotation.z = Math.sin(t * 0.9 + i * 1.9) * 0.025;
+      }
+    }
+    // Rising chimney smoke puffs on Ice Rink Ski Lodge
+    for (let i = 0; i < smokeRefs.current.length; i++) {
+      const sm = smokeRefs.current[i];
+      if (sm) {
+        const phase = (t * 0.32 + i * 0.25) % 1;
+        sm.position.set(
+          3.4 + Math.sin(t * 0.8 + i) * 0.55 * phase,
+          7.6 + phase * 5.2,
+          -(arenaRadius + 8) + Math.cos(t * 0.6 + i) * 0.4 * phase,
+        );
+        const sc = 0.45 + phase * 1.45;
+        sm.scale.setScalar(sc);
+        const m = sm.material as THREE.MeshStandardMaterial;
+        if (m) m.opacity = Math.sin(phase * Math.PI) * 0.42;
+      }
+    }
+    // Animated city traffic lights on Snowy Street
+    if (trafficRedRef.current && trafficYellowRef.current && trafficGreenRef.current) {
+      const cycle = t % 9;
+      trafficGreenRef.current.emissiveIntensity = cycle < 4.5 ? 2.1 : 0.15;
+      trafficYellowRef.current.emissiveIntensity = cycle >= 4.5 && cycle < 6.0 ? 2.0 : 0.12;
+      trafficRedRef.current.emissiveIntensity = cycle >= 6.0 ? 2.2 : 0.15;
     }
   });
 
@@ -1344,15 +1516,30 @@ function ArenaThemedProps({
             </mesh>
             <mesh position={[0, 5.05, 1.59]}>
               <sphereGeometry args={[0.13, 8, 8]} />
-              <meshStandardMaterial color="#ef4444" emissive="#ef4444" emissiveIntensity={1.5} />
+              <meshStandardMaterial
+                ref={i === 0 ? trafficRedRef : undefined}
+                color="#ef4444"
+                emissive="#ef4444"
+                emissiveIntensity={1.6}
+              />
             </mesh>
             <mesh position={[0, 4.7, 1.59]}>
               <sphereGeometry args={[0.13, 8, 8]} />
-              <meshStandardMaterial color="#facc15" emissive="#eab308" emissiveIntensity={0.6} />
+              <meshStandardMaterial
+                ref={i === 0 ? trafficYellowRef : undefined}
+                color="#facc15"
+                emissive="#eab308"
+                emissiveIntensity={0.4}
+              />
             </mesh>
             <mesh position={[0, 4.35, 1.59]}>
               <sphereGeometry args={[0.13, 8, 8]} />
-              <meshStandardMaterial color="#22c55e" emissive="#22c55e" emissiveIntensity={1.5} />
+              <meshStandardMaterial
+                ref={i === 0 ? trafficGreenRef : undefined}
+                color="#22c55e"
+                emissive="#22c55e"
+                emissiveIntensity={1.6}
+              />
             </mesh>
           </group>
         ))}
@@ -1393,8 +1580,18 @@ function ArenaThemedProps({
             </mesh>
             <mesh position={[0, 4.5, 0]}>
               <sphereGeometry args={[0.28, 10, 10]} />
-              <meshStandardMaterial color="#fef08a" emissive="#f59e0b" emissiveIntensity={1.6} />
+              <meshStandardMaterial color="#fef08a" emissive="#f59e0b" emissiveIntensity={1.8} />
             </mesh>
+            <sprite position={[0, 4.5, 0]} scale={[2.4, 2.4, 1]}>
+              <spriteMaterial
+                map={glowTex}
+                color="#fde68a"
+                transparent
+                opacity={0.52}
+                blending={THREE.AdditiveBlending}
+                depthWrite={false}
+              />
+            </sprite>
           </group>
         ))}
       </group>
@@ -1422,11 +1619,25 @@ function ArenaThemedProps({
                 <boxGeometry args={[segLen, 0.25, 1.7]} />
                 <meshStandardMaterial color="#f1f5f9" roughness={0.85} />
               </mesh>
-              {/* Glowing Wall Torch */}
-              <mesh position={[0, 3.2, -0.9]}>
-                <sphereGeometry args={[0.32, 8, 8]} />
-                <meshStandardMaterial color="#fde047" emissive="#f97316" emissiveIntensity={1.7} />
+              {/* Flickering Glowing Wall Torch */}
+              <mesh
+                ref={(el) => {
+                  torchRefs.current[i] = el;
+                }}
+                position={[0, 3.25, -0.9]}>
+                <coneGeometry args={[0.24, 0.52, 8]} />
+                <meshStandardMaterial color="#fde047" emissive="#f97316" emissiveIntensity={2.1} />
               </mesh>
+              <sprite position={[0, 3.35, -0.95]} scale={[2.2, 2.2, 1]}>
+                <spriteMaterial
+                  map={glowTex}
+                  color="#fb923c"
+                  transparent
+                  opacity={0.55}
+                  blending={THREE.AdditiveBlending}
+                  depthWrite={false}
+                />
+              </sprite>
             </group>
           );
         })}
@@ -1466,20 +1677,20 @@ function ArenaThemedProps({
     const railR = arenaRadius + 1.0;
     return (
       <group>
-        {/* Overhead Glowing Northern Lights (Aurora Borealis) Ribbons */}
-        <group ref={auroraRef} position={[0, 14, 0]}>
-          {[-6, 0, 6].map((zOff, i) => (
-            <mesh key={i} position={[0, i * 1.4, zOff]} rotation={[0.2, i * 0.4, 0]}>
-              <torusGeometry args={[16 + i * 2, 0.85, 8, 48, Math.PI]} />
-              <meshBasicMaterial
-                color={i === 1 ? '#34d399' : i === 0 ? '#22d3ee' : '#a855f7'}
-                transparent
-                opacity={0.38}
-                side={THREE.DoubleSide}
-                depthWrite={false}
-              />
-            </mesh>
-          ))}
+        {/* Overhead Shimmering GLSL Northern Lights (Aurora Borealis) Curtains */}
+        <group ref={auroraRef} position={[0, 15, 0]}>
+          {auroraMat &&
+            [-9, 0, 9].map((zOff, i) => (
+              <mesh
+                key={i}
+                position={[0, i * 1.8, zOff]}
+                rotation={[0.15, i * 0.45, 0]}
+                material={auroraMat}>
+                <cylinderGeometry
+                  args={[22 + i * 3.5, 22 + i * 3.5, 8.5, 48, 1, true, 0, Math.PI * 1.35]}
+                />
+              </mesh>
+            ))}
         </group>
 
         {/* 6 Glowing Crystal Obelisks & Neon Energy Rails at Hexagon Vertices */}
@@ -1592,9 +1803,32 @@ function ArenaThemedProps({
           </mesh>
           <mesh position={[0, 2.6, 3.06]}>
             <boxGeometry args={[6.5, 2.2, 0.1]} />
-            <meshStandardMaterial color="#fef08a" emissive="#f59e0b" emissiveIntensity={1.2} />
+            <meshStandardMaterial color="#fef08a" emissive="#f59e0b" emissiveIntensity={1.3} />
+          </mesh>
+          {/* Stone Chimney */}
+          <mesh position={[3.4, 6.2, 0]} castShadow>
+            <boxGeometry args={[1.2, 3.2, 1.2]} />
+            <meshStandardMaterial color="#64748b" roughness={0.92} />
           </mesh>
         </group>
+        {/* Rising Chimney Smoke Puffs */}
+        {[0, 1, 2, 3].map((si) => (
+          <mesh
+            key={`smoke-${si}`}
+            ref={(el) => {
+              smokeRefs.current[si] = el;
+            }}
+            position={[3.4, 8 + si, -(arenaRadius + 8)]}>
+            <dodecahedronGeometry args={[0.55, 1]} />
+            <meshStandardMaterial
+              color="#e2e8f0"
+              transparent
+              opacity={0.35}
+              roughness={1}
+              depthWrite={false}
+            />
+          </mesh>
+        ))}
       </group>
     );
   }
@@ -1605,10 +1839,15 @@ function ArenaThemedProps({
     const bollardOff = arenaRadius * 0.96;
     return (
       <group>
-        {/* Freezing Dark Arctic Ocean Water Surrounding the Pier */}
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.65, 0]} receiveShadow>
-          <planeGeometry args={[180, 180]} />
-          <meshStandardMaterial color="#0c4a6e" roughness={0.22} metalness={0.35} />
+        {/* Animated GLSL Freezing Arctic Ocean Water Surrounding the Pier */}
+        <mesh
+          rotation={[-Math.PI / 2, 0, 0]}
+          position={[0, -0.65, 0]}
+          material={oceanMat ?? undefined}>
+          <planeGeometry args={[220, 220]} />
+          {!oceanMat && (
+            <meshStandardMaterial color="#0c4a6e" roughness={0.22} metalness={0.35} />
+          )}
         </mesh>
 
         {/* Concrete Pier Apron Side Walls dipping into the Ocean (top at y = -0.08 to prevent z-fighting) */}
@@ -1617,7 +1856,7 @@ function ArenaThemedProps({
           <meshStandardMaterial color="#334155" roughness={0.9} />
         </mesh>
 
-        {/* Floating Ice Floes in the Harbor Water */}
+        {/* Gently Bobbing Floating Ice Floes in the Harbor Water */}
         {[
           [-32, -0.55, -14, 4.5, 3.2],
           [33, -0.55, 10, 5.2, 3.8],
@@ -1626,9 +1865,21 @@ function ArenaThemedProps({
           [38, -0.55, -22, 3.8, 3.0],
           [-36, -0.55, 24, 4.2, 3.4],
         ].map(([ix, iy, iz, sx], i) => (
-          <mesh key={i} position={[ix, iy, iz]} rotation={[0, i * 0.8, 0]} receiveShadow>
-            <cylinderGeometry args={[sx, sx * 1.1, 0.28, 7]} />
-            <meshStandardMaterial color="#e0f2fe" roughness={0.75} />
+          <mesh
+            key={i}
+            ref={(el) => {
+              iceFloeRefs.current[i] = el;
+            }}
+            position={[ix, iy, iz]}
+            rotation={[0, i * 0.8, 0]}
+            receiveShadow>
+            <cylinderGeometry args={[sx, sx * 1.1, 0.34, 7]} />
+            <meshPhysicalMaterial
+              color="#e0f2fe"
+              roughness={0.55}
+              clearcoat={0.5}
+              clearcoatRoughness={0.25}
+            />
           </mesh>
         ))}
 
@@ -1685,31 +1936,71 @@ function ArenaThemedProps({
     );
   }
 
-  // 6. SNOW BOWL (Default: 4 Cheerful Snowmen Spectators around the Rim)
+  // 6. SNOW BOWL (Default: 4 Detailed Snowmen Spectators with Hats, Scarves, Coal Eyes & Twig Arms)
   return (
     <group>
       {[
-        [-16.5, 0, -16.5, Math.PI / 4],
-        [16.5, 0, -16.5, -Math.PI / 4],
-        [-16.5, 0, 16.5, (3 * Math.PI) / 4],
-        [16.5, 0, 16.5, (-3 * Math.PI) / 4],
-      ].map(([sx, sy, sz, rot], i) => (
-        <group key={i} position={[sx, sy, sz]} rotation={[0, rot, 0]}>
-          <mesh position={[0, 0.55, 0]} castShadow>
-            <sphereGeometry args={[0.62, 12, 10]} />
+        [-16.5, 0, -16.5, Math.PI / 4, '#dc2626'],
+        [16.5, 0, -16.5, -Math.PI / 4, '#2563eb'],
+        [-16.5, 0, 16.5, (3 * Math.PI) / 4, '#16a34a'],
+        [16.5, 0, 16.5, (-3 * Math.PI) / 4, '#ea580c'],
+      ].map(([sx, sy, sz, rot, scarfCol], i) => (
+        <group
+          key={i}
+          position={[sx as number, sy as number, sz as number]}
+          rotation={[0, rot as number, 0]}>
+          <mesh position={[0, 0.55, 0]} castShadow receiveShadow>
+            <sphereGeometry args={[0.62, 16, 14]} />
+            <meshStandardMaterial color="#f1f5f9" roughness={0.85} />
+          </mesh>
+          <mesh position={[0, 1.3, 0]} castShadow receiveShadow>
+            <sphereGeometry args={[0.45, 16, 14]} />
             <meshStandardMaterial color="#f8fafc" roughness={0.85} />
           </mesh>
-          <mesh position={[0, 1.3, 0]} castShadow>
-            <sphereGeometry args={[0.45, 12, 10]} />
+          <mesh position={[0, 1.88, 0]} castShadow receiveShadow>
+            <sphereGeometry args={[0.3, 16, 14]} />
             <meshStandardMaterial color="#ffffff" roughness={0.85} />
           </mesh>
-          <mesh position={[0, 1.88, 0]} castShadow>
-            <sphereGeometry args={[0.3, 12, 10]} />
-            <meshStandardMaterial color="#ffffff" roughness={0.85} />
-          </mesh>
-          <mesh position={[0, 1.88, 0.34]} rotation={[Math.PI / 2, 0, 0]}>
-            <coneGeometry args={[0.07, 0.28, 8]} />
+          {/* Carrot Nose */}
+          <mesh position={[0, 1.88, 0.34]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <coneGeometry args={[0.065, 0.28, 8]} />
             <meshStandardMaterial color="#f97316" roughness={0.6} />
+          </mesh>
+          {/* Coal Eyes & Buttons */}
+          {[-0.1, 0.1].map((ex, ei) => (
+            <mesh key={ei} position={[ex, 1.96, 0.26]}>
+              <sphereGeometry args={[0.036, 8, 8]} />
+              <meshStandardMaterial color="#0f172a" roughness={0.4} />
+            </mesh>
+          ))}
+          {[1.44, 1.28, 1.12].map((by, bi) => (
+            <mesh key={bi} position={[0, by, 0.43]}>
+              <sphereGeometry args={[0.04, 8, 8]} />
+              <meshStandardMaterial color="#1e293b" roughness={0.6} />
+            </mesh>
+          ))}
+          {/* Cozy Winter Scarf */}
+          <mesh position={[0, 1.62, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.27, 0.065, 8, 16]} />
+            <meshStandardMaterial color={scarfCol as string} roughness={0.85} />
+          </mesh>
+          {/* Classic Top Hat */}
+          <mesh position={[0, 2.16, 0]} castShadow>
+            <cylinderGeometry args={[0.32, 0.32, 0.05, 14]} />
+            <meshStandardMaterial color="#0f172a" roughness={0.5} />
+          </mesh>
+          <mesh position={[0, 2.34, 0]} castShadow>
+            <cylinderGeometry args={[0.21, 0.23, 0.34, 14]} />
+            <meshStandardMaterial color="#0f172a" roughness={0.5} />
+          </mesh>
+          {/* Twig Arms */}
+          <mesh position={[-0.56, 1.38, 0]} rotation={[0, 0, 0.65]} castShadow>
+            <cylinderGeometry args={[0.025, 0.035, 0.65, 6]} />
+            <meshStandardMaterial color="#5c4033" roughness={0.95} />
+          </mesh>
+          <mesh position={[0.56, 1.38, 0]} rotation={[0, 0, -0.65]} castShadow>
+            <cylinderGeometry args={[0.025, 0.035, 0.65, 6]} />
+            <meshStandardMaterial color="#5c4033" roughness={0.95} />
           </mesh>
         </group>
       ))}
@@ -1732,12 +2023,17 @@ export function SnowBowlEnvironment({
   const arenaRadius = arenaMeta.radius || getConfig('arenaRadius');
   const activeForts = getArenaForts(arenaId);
   const floorTexture = useMemo(() => createArenaFloorTexture(arenaId), [arenaId]);
+  const pbrMaps = useMemo(() => createArenaPbrMaps(arenaId), [arenaId]);
+  const floodGlowTex = useMemo(() => createSoftGlowTexture(), []);
 
   useEffect(() => {
     return () => {
       floorTexture.dispose();
+      pbrMaps.bumpMap.dispose();
+      pbrMaps.roughnessMap.dispose();
+      floodGlowTex.dispose();
     };
-  }, [floorTexture]);
+  }, [floorTexture, pbrMaps, floodGlowTex]);
 
   const showAlpineOuterHills =
     arenaId === 'snow_bowl' ||
@@ -1861,7 +2157,27 @@ export function SnowBowlEnvironment({
 
   const trunkRef = useRef<THREE.InstancedMesh>(null);
   const foliageRef = useRef<THREE.InstancedMesh>(null);
+  const foliageMidRef = useRef<THREE.InstancedMesh>(null);
   const snowCapRef = useRef<THREE.InstancedMesh>(null);
+  const pineGroupRef = useRef<THREE.Group>(null);
+
+  // Distant horizon alpine mountain ring for realistic depth
+  const distantPeaks = useMemo(() => {
+    const rng = createSeededRandom(44201);
+    return Array.from({length: 22}, (_, i) => {
+      const ang = (i / 22) * Math.PI * 2 + (rng() - 0.5) * 0.14;
+      const dist = 78 + rng() * 24;
+      const h = 18 + rng() * 22;
+      const rad = 14 + rng() * 14;
+      return {
+        x: Math.sin(ang) * dist,
+        z: Math.cos(ang) * dist,
+        h,
+        rad,
+        rotY: rng() * Math.PI * 2,
+      };
+    });
+  }, []);
 
   useEffect(() => {
     if (!showPineTrees) return;
@@ -1869,25 +2185,34 @@ export function SnowBowlEnvironment({
     const col = new THREE.Color();
     rimScenery.pines.forEach((p, i) => {
       if (trunkRef.current) {
-        d.position.set(p.pos[0], p.pos[1] + 1.1 * p.scale, p.pos[2]);
+        d.position.set(p.pos[0], p.pos[1] + 1.0 * p.scale, p.pos[2]);
         d.rotation.set(0, p.yaw, 0);
         d.scale.set(p.scale, p.scale, p.scale);
         d.updateMatrix();
         trunkRef.current.setMatrixAt(i, d.matrix);
       }
       if (foliageRef.current) {
-        d.position.set(p.pos[0], p.pos[1] + 3.0 * p.scale, p.pos[2]);
+        d.position.set(p.pos[0], p.pos[1] + 2.4 * p.scale, p.pos[2]);
         d.rotation.set(0, p.yaw, 0);
-        d.scale.set(p.scale, p.scale, p.scale);
+        d.scale.set(p.scale * 1.15, p.scale * 0.85, p.scale * 1.15);
         d.updateMatrix();
         foliageRef.current.setMatrixAt(i, d.matrix);
         col.set(p.tint);
         foliageRef.current.setColorAt(i, col);
       }
+      if (foliageMidRef.current) {
+        d.position.set(p.pos[0], p.pos[1] + 3.55 * p.scale, p.pos[2]);
+        d.rotation.set(0, p.yaw + 0.5, 0);
+        d.scale.set(p.scale * 0.86, p.scale * 0.78, p.scale * 0.86);
+        d.updateMatrix();
+        foliageMidRef.current.setMatrixAt(i, d.matrix);
+        col.set(p.tint).offsetHSL(0, 0.02, 0.04);
+        foliageMidRef.current.setColorAt(i, col);
+      }
       if (snowCapRef.current) {
-        d.position.set(p.pos[0], p.pos[1] + 4.25 * p.scale, p.pos[2]);
+        d.position.set(p.pos[0], p.pos[1] + 4.55 * p.scale, p.pos[2]);
         d.rotation.set(0, p.yaw, 0);
-        d.scale.set(p.scale * 0.72, p.scale * 0.65, p.scale * 0.72);
+        d.scale.set(p.scale * 0.62, p.scale * 0.62, p.scale * 0.62);
         d.updateMatrix();
         snowCapRef.current.setMatrixAt(i, d.matrix);
       }
@@ -1899,16 +2224,35 @@ export function SnowBowlEnvironment({
         foliageRef.current.instanceColor.needsUpdate = true;
       }
     }
+    if (foliageMidRef.current) {
+      foliageMidRef.current.instanceMatrix.needsUpdate = true;
+      if (foliageMidRef.current.instanceColor) {
+        foliageMidRef.current.instanceColor.needsUpdate = true;
+      }
+    }
     if (snowCapRef.current) snowCapRef.current.instanceMatrix.needsUpdate = true;
   }, [rimScenery.pines, showPineTrees]);
+
+  // Subtle ambient breeze sway on pine forest
+  useFrame(({clock}) => {
+    if (paused || !pineGroupRef.current) return;
+    const t = clock.getElapsedTime();
+    pineGroupRef.current.rotation.z = Math.sin(t * 0.85) * 0.004;
+    pineGroupRef.current.rotation.x = Math.cos(t * 0.65) * 0.003;
+  });
 
   const pennantColors = ['#ef4444', '#3b82f6', '#f59e0b', '#10b981'];
 
   // For square maps (Snowy Street & Frost Port), render a crisp square PlaneGeometry so road/dock UVs align 1:1
   const isSquareMap = arenaMeta.sides === 4;
+  const useGlossyPhysicalFloor =
+    arenaId === 'frozen_lake' || arenaId === 'aurora_night';
 
   return (
     <group>
+      {/* Procedural GLSL Atmospheric Sky Dome (clouds, sun/moon halo, stars) */}
+      <AtmosphericSkyDome arenaId={arenaId} paused={paused} />
+
       {/* Flat physical ground slab (>= 0.5 thick) for stable Rapier stepping */}
       <RigidBody type="fixed" name="snow-floor" friction={arenaMeta.slippery ? 0.25 : 0.8} colliders={false}>
         <CuboidCollider args={[arenaRadius + 4, 0.5, arenaRadius + 4]} position={[0, -0.5, 0]} />
@@ -1917,8 +2261,11 @@ export function SnowBowlEnvironment({
             <planeGeometry args={[arenaRadius * 2.12, arenaRadius * 2.12]} />
             <meshStandardMaterial
               map={floorTexture}
+              bumpMap={pbrMaps.bumpMap}
+              bumpScale={pbrMaps.bumpScale}
+              roughnessMap={pbrMaps.roughnessMap}
               color={arenaMeta.floorTint}
-              roughness={arenaMeta.floorRoughness}
+              roughness={1.0}
               metalness={arenaMeta.floorMetalness}
             />
           </mesh>
@@ -1928,12 +2275,29 @@ export function SnowBowlEnvironment({
             position={[0, 0, 0]}
             receiveShadow>
             <circleGeometry args={[arenaRadius + 1.6, arenaMeta.sides]} />
-            <meshStandardMaterial
-              map={floorTexture}
-              color={arenaMeta.floorTint}
-              roughness={arenaMeta.floorRoughness}
-              metalness={arenaMeta.floorMetalness}
-            />
+            {useGlossyPhysicalFloor ? (
+              <meshPhysicalMaterial
+                map={floorTexture}
+                bumpMap={pbrMaps.bumpMap}
+                bumpScale={pbrMaps.bumpScale}
+                roughnessMap={pbrMaps.roughnessMap}
+                color={arenaMeta.floorTint}
+                roughness={0.85}
+                metalness={arenaMeta.floorMetalness}
+                clearcoat={arenaId === 'frozen_lake' ? 0.92 : 0.72}
+                clearcoatRoughness={arenaId === 'frozen_lake' ? 0.1 : 0.18}
+              />
+            ) : (
+              <meshStandardMaterial
+                map={floorTexture}
+                bumpMap={pbrMaps.bumpMap}
+                bumpScale={pbrMaps.bumpScale}
+                roughnessMap={pbrMaps.roughnessMap}
+                color={arenaMeta.floorTint}
+                roughness={1.0}
+                metalness={arenaMeta.floorMetalness}
+              />
+            )}
           </mesh>
         )}
       </RigidBody>
@@ -1941,14 +2305,38 @@ export function SnowBowlEnvironment({
       {/* Theme-Specific Animated Landmarks, Buildings, Cranes, Towers, Ocean & Props */}
       <ArenaThemedProps arenaId={arenaId} arenaRadius={arenaRadius} paused={paused} />
 
-      {/* Undulated Outer Terrain Hills (Only for Snow Bowl, Ice Rink, Castle Yard, Neon Night) */}
+      {/* Undulated Outer Terrain Hills + Distant Snow-Capped Alpine Peaks */}
       {showAlpineOuterHills && (
-        <mesh
-          geometry={outerBowlGeometry}
-          rotation={[-Math.PI / 2, 0, 0]}
-          receiveShadow>
-          <meshStandardMaterial color={arenaMeta.outerColor} roughness={0.95} />
-        </mesh>
+        <>
+          <mesh
+            geometry={outerBowlGeometry}
+            rotation={[-Math.PI / 2, 0, 0]}
+            receiveShadow>
+            <meshStandardMaterial color={arenaMeta.outerColor} roughness={0.94} />
+          </mesh>
+          <group>
+            {distantPeaks.map((pk, idx) => (
+              <group key={`dist-pk-${idx}`} position={[pk.x, -2.5, pk.z]} rotation={[0, pk.rotY, 0]}>
+                <mesh position={[0, pk.h * 0.5, 0]}>
+                  <coneGeometry args={[pk.rad, pk.h, 7]} />
+                  <meshStandardMaterial
+                    color={arenaId === 'aurora_night' ? '#0f172a' : arenaId === 'frost_fortress' ? '#6b5b7b' : '#6f94b8'}
+                    roughness={0.95}
+                    flatShading
+                  />
+                </mesh>
+                <mesh position={[0, pk.h * 0.82, 0]}>
+                  <coneGeometry args={[pk.rad * 0.42, pk.h * 0.42, 7]} />
+                  <meshStandardMaterial
+                    color={arenaId === 'aurora_night' ? '#334155' : arenaId === 'frost_fortress' ? '#f5d0d8' : '#e8f3fc'}
+                    roughness={0.85}
+                    flatShading
+                  />
+                </mesh>
+              </group>
+            ))}
+          </group>
+        </>
       )}
 
       {/* Seamless Physics Boundary Colliders */}
@@ -2054,6 +2442,16 @@ export function SnowBowlEnvironment({
               <boxGeometry args={[1.9, 0.55, 0.1]} />
               <meshBasicMaterial color="#fef08a" />
             </mesh>
+            <sprite position={[0, 9.1, 0.55]} scale={[4.8, 3.2, 1]}>
+              <spriteMaterial
+                map={floodGlowTex}
+                color="#fef9c3"
+                transparent
+                opacity={0.48}
+                blending={THREE.AdditiveBlending}
+                depthWrite={false}
+              />
+            </sprite>
             <mesh position={[0, 7.2, 0]}>
               <boxGeometry args={[1.4, 0.7, 0.08]} />
               <meshStandardMaterial color={pennantColors[idx % pennantColors.length]} roughness={0.6} />
@@ -2061,31 +2459,40 @@ export function SnowBowlEnvironment({
           </group>
         ))}
 
-      {/* Instanced Snowy Alpine Pine Trees (Only on Snow Bowl & Ice Rink) */}
+      {/* Instanced 3-Tiered Swaying Snowy Alpine Pine Trees (Only on Snow Bowl & Ice Rink) */}
       {showPineTrees && (
-        <>
+        <group ref={pineGroupRef}>
           <instancedMesh
             ref={trunkRef}
             args={[undefined, undefined, rimScenery.pines.length]}
             castShadow>
-            <cylinderGeometry args={[0.16, 0.28, 2.2, 6]} />
-            <meshStandardMaterial color="#5c4033" roughness={0.95} />
+            <cylinderGeometry args={[0.16, 0.28, 2.2, 7]} />
+            <meshStandardMaterial color="#4a3228" roughness={0.95} />
           </instancedMesh>
           <instancedMesh
             ref={foliageRef}
             args={[undefined, undefined, rimScenery.pines.length]}
-            castShadow>
-            <coneGeometry args={[1.55, 3.6, 6]} />
-            <meshStandardMaterial roughness={0.85} flatShading />
+            castShadow
+            receiveShadow>
+            <coneGeometry args={[1.6, 2.8, 7]} />
+            <meshStandardMaterial roughness={0.86} flatShading />
+          </instancedMesh>
+          <instancedMesh
+            ref={foliageMidRef}
+            args={[undefined, undefined, rimScenery.pines.length]}
+            castShadow
+            receiveShadow>
+            <coneGeometry args={[1.38, 2.5, 7]} />
+            <meshStandardMaterial roughness={0.84} flatShading />
           </instancedMesh>
           <instancedMesh
             ref={snowCapRef}
             args={[undefined, undefined, rimScenery.pines.length]}
             castShadow>
-            <coneGeometry args={[1.25, 2.1, 6]} />
-            <meshStandardMaterial color="#cde2f5" roughness={0.85} flatShading />
+            <coneGeometry args={[1.25, 2.1, 7]} />
+            <meshStandardMaterial color="#e6f2fc" roughness={0.82} flatShading />
           </instancedMesh>
-        </>
+        </group>
       )}
 
       {/* Atmospheric Horizon Haze (Matches Each Map's Sky Color!) & Drifting Snowflakes */}

@@ -1,6 +1,6 @@
-import {Html} from '@react-three/drei';
+import {Environment, Html, Lightformer} from '@react-three/drei';
 import {Canvas, useFrame, useThree} from '@react-three/fiber';
-import {Bloom, EffectComposer} from '@react-three/postprocessing';
+import {Bloom, EffectComposer, Vignette} from '@react-three/postprocessing';
 import {
   CapsuleCollider,
   Physics,
@@ -18,7 +18,10 @@ import React, {
   useState,
 } from 'react';
 import * as THREE from 'three';
-import {HumanoidCharacter} from './components/HumanoidCharacter';
+import {
+  type CharacterAnimTelemetry,
+  HumanoidCharacter,
+} from './components/HumanoidCharacter';
 import {getConfig, THEME} from './constants';
 import {InputSnapshot, useInput} from './input';
 import {
@@ -37,7 +40,8 @@ import type {GiftPowerKind, MultiplayerClient} from './utils/multiplayerClient';
 import type {HatStyle} from './utils/progression';
 
 const MAX_SNOWBALLS = 120;
-const MAX_PARTICLES = 240;
+const MAX_PARTICLES = 420;
+const THROW_ANIM_DURATION = 0.34;
 const PLAYER_EYE_HEIGHT = 1.05;
 const CAMERA_POS_DAMP = 5.2;
 const CAMERA_LOOK_DAMP = 7.5;
@@ -117,6 +121,12 @@ interface FighterRuntime {
   hat: HatStyle;
   actionTimer: number;
   grounded: boolean;
+  prevGrounded: boolean;
+  prevRotY: number;
+  smoothTurnRate: number;
+  hitRecoil: number;
+  landImpact: number;
+  stepDustAccum: number;
   strafeSign: number;
   aiThinkTimer: number;
   spawnIndex: number;
@@ -124,6 +134,7 @@ interface FighterRuntime {
   groupRef: THREE.Group | null;
   crownRef: THREE.Group | null;
   shieldMeshRef: THREE.Mesh | null;
+  animTelemetryRef: MutableRefObject<CharacterAnimTelemetry> | null;
   hpBarEl: HTMLDivElement | null;
   rankEl: HTMLSpanElement | null;
   nameEl: HTMLSpanElement | null;
@@ -254,6 +265,7 @@ interface FighterViewProps {
     group: THREE.Group | null,
     crown: THREE.Group | null,
     shield: THREE.Mesh | null,
+    animTelemetryRef: MutableRefObject<CharacterAnimTelemetry>,
   ) => void;
   onMountHpBar: (id: string, hpBar: HTMLDivElement | null) => void;
   onMountRankEl: (id: string, rankEl: HTMLSpanElement | null) => void;
@@ -283,6 +295,17 @@ const FighterRigView = React.memo(function FighterRigView({
   const groupRef = useRef<THREE.Group>(null);
   const crownRef = useRef<THREE.Group>(null);
   const shieldRef = useRef<THREE.Mesh>(null);
+  const animTelemetryRef = useRef<CharacterAnimTelemetry>({
+    speed: 0,
+    vy: 0,
+    grounded: true,
+    turnRate: 0,
+    throwProgress: 0,
+    dashing: false,
+    hitRecoil: 0,
+    landImpact: 0,
+    hasAmmo: true,
+  });
 
   useEffect(() => {
     onMountRefs(
@@ -291,6 +314,7 @@ const FighterRigView = React.memo(function FighterRigView({
       groupRef.current,
       crownRef.current,
       shieldRef.current,
+      animTelemetryRef,
     );
   }, [fighterId, onMountRefs]);
 
@@ -339,6 +363,7 @@ const FighterRigView = React.memo(function FighterRigView({
           clothesColor={color}
           pantsColor={pantsColor}
           hatStyle={hatStyle}
+          animTelemetryRef={animTelemetryRef}
         />
 
         {/* Glowing #1 Leadership Crown */}
@@ -726,12 +751,19 @@ function Scene({
         streak: 0,
         actionTimer: 0,
         grounded: true,
+        prevGrounded: true,
+        prevRotY: Math.atan2(-sp[0], -sp[2]) + Math.PI,
+        smoothTurnRate: 0,
+        hitRecoil: 0,
+        landImpact: 0,
+        stepDustAccum: 0,
         strafeSign: cfg.spawnIndex % 2 === 0 ? 1 : -1,
         aiThinkTimer: 0.25 * cfg.spawnIndex,
         bodyRef: null,
         groupRef: null,
         crownRef: null,
         shieldMeshRef: null,
+        animTelemetryRef: null,
         hpBarEl: null,
         rankEl: null,
         nameEl: null,
@@ -854,6 +886,7 @@ function Scene({
       group: THREE.Group | null,
       crown: THREE.Group | null,
       shield: THREE.Mesh | null,
+      animTelemetryRef: MutableRefObject<CharacterAnimTelemetry>,
     ) => {
       const f = fightersRef.current.find((item) => item.id === id);
       if (f) {
@@ -861,6 +894,7 @@ function Scene({
         f.groupRef = group;
         f.crownRef = crown;
         f.shieldMeshRef = shield;
+        f.animTelemetryRef = animTelemetryRef;
       }
     },
     [],
@@ -1136,7 +1170,7 @@ function Scene({
     fighter.rotY = Math.atan2(nx, nz) + Math.PI;
     fighter.throwCooldown = Math.max(0.32, getConfig('throwCooldown'));
     fighter.ammo = Math.max(0, fighter.ammo - 1);
-    fighter.actionTimer = 0.22;
+    fighter.actionTimer = THROW_ANIM_DURATION;
 
     if (isOnline && multiplayerClient) {
       multiplayerClient.sendThrow({
@@ -1192,7 +1226,7 @@ function Scene({
           if (ev.type === 'snowball_spawn') {
             const owner = fighters[ev.ownerSlot];
             if (owner) {
-              owner.actionTimer = 0.25;
+              owner.actionTimer = THROW_ANIM_DURATION;
               spawnNetworkSnowball(
                 owner.id,
                 ev.x,
@@ -1213,6 +1247,9 @@ function Scene({
               onPlayerHit?.(Boolean(ev.knockedOut), ev.damage ?? (ev.isMega ? 45 : 25));
               clk.shakeTimer = ev.isMega ? 0.2 : 0.12;
               clk.shakeMag = ev.isMega ? 0.24 : 0.12;
+            }
+            if (target) {
+              target.hitRecoil = ev.isMega ? 1.0 : 0.72;
             }
             if (target?.isPlayer) {
               gameAudio.playErrorBuzz();
@@ -1565,6 +1602,15 @@ function Scene({
       f.tripleTimer = Math.max(0, f.tripleTimer - dt);
       f.megaTimer = Math.max(0, f.megaTimer - dt);
       f.actionTimer = Math.max(0, f.actionTimer - dt);
+      f.hitRecoil = Math.max(0, f.hitRecoil - dt * 3.4);
+      f.landImpact = Math.max(0, f.landImpact - dt * 4.5);
+
+      // Detect landing impact for realistic knee compression & snow puff
+      if (!f.prevGrounded && f.grounded && curVel.y <= 0.5) {
+        f.landImpact = 1.0;
+        spawnParticles(f.pos.x, f.pos.y + 0.12, f.pos.z, 6, 0, 2.4);
+      }
+      f.prevGrounded = f.grounded;
 
       if (!isOnline && stormActive && f.shieldTimer <= 0) {
         if (Math.hypot(f.pos.x, f.pos.z) > stormRadiusRef.current) {
@@ -1912,6 +1958,48 @@ function Scene({
 
       group.rotation.y = f.rotY;
 
+      // Feed continuous physical telemetry into HumanoidCharacter (zero React re-renders)
+      const horizSpeed = Math.hypot(f.velX, f.velZ);
+      const rawTurnDelta =
+        THREE.MathUtils.euclideanModulo(f.rotY - f.prevRotY + Math.PI, Math.PI * 2) -
+        Math.PI;
+      const instTurnRate = rawTurnDelta / Math.max(dt, 0.008);
+      f.smoothTurnRate = THREE.MathUtils.damp(f.smoothTurnRate, instTurnRate, 10, dt);
+      f.prevRotY = f.rotY;
+
+      if (f.animTelemetryRef) {
+        const tel = f.animTelemetryRef.current;
+        tel.speed = horizSpeed;
+        tel.vy = curVel.y;
+        tel.grounded = f.grounded;
+        tel.turnRate = f.smoothTurnRate;
+        tel.throwProgress =
+          f.actionTimer > 0
+            ? THREE.MathUtils.clamp(1 - f.actionTimer / THROW_ANIM_DURATION, 0, 1)
+            : 0;
+        tel.dashing = f.dashTimer > 0;
+        tel.hitRecoil = f.hitRecoil;
+        tel.landImpact = f.landImpact;
+        tel.hasAmmo = f.ammo > 0;
+      }
+
+      // Realistic footstep snow puffs & dash snow wake
+      if (f.grounded && horizSpeed > 2.4) {
+        f.stepDustAccum += horizSpeed * dt;
+        const stepInterval = f.dashTimer > 0 ? 0.55 : 1.75;
+        if (f.stepDustAccum >= stepInterval) {
+          f.stepDustAccum = 0;
+          spawnParticles(
+            f.pos.x + (Math.random() - 0.5) * 0.25,
+            f.pos.y + 0.08,
+            f.pos.z + (Math.random() - 0.5) * 0.25,
+            f.dashTimer > 0 ? 3 : 1,
+            f.dashTimer > 0 ? 1 : 0,
+            f.dashTimer > 0 ? 2.4 : 1.35,
+          );
+        }
+      }
+
       const desiredAnim: 'idle' | 'walk' | 'run' | 'action' =
         f.actionTimer > 0
           ? 'action'
@@ -2099,11 +2187,12 @@ function Scene({
             target.hp = Math.max(0, target.hp - effDmg);
             syncFighterDom(target);
 
-            // Physical knockback recoil
+            // Physical knockback recoil & visual stagger
             const kbLen = Math.hypot(sb.vx, sb.vz) || 1;
             const kbMag = sb.isMega ? 11.5 : 5.5;
             target.velX += (sb.vx / kbLen) * kbMag;
             target.velZ += (sb.vz / kbLen) * kbMag;
+            target.hitRecoil = sb.isMega ? 1.0 : 0.72;
 
             spawnParticles(sb.x, sb.y, sb.z, sb.isMega ? 24 : 14, 1, sb.isMega ? 7.5 : 5.5);
 
@@ -2189,13 +2278,18 @@ function Scene({
       } else {
         if (sbMesh) {
           _instDummy.position.set(sb.x, sb.y, sb.z);
+          _instDummy.rotation.set(elapsed * 12 + i, elapsed * 9 + i, 0);
           _instDummy.scale.setScalar(sb.isMega ? 0.36 : 0.19);
           _instDummy.updateMatrix();
           sbMesh.setMatrixAt(i, _instDummy.matrix);
+          // Subtle frosty air trail behind fast-moving snowballs
+          if (Math.random() < dt * (sb.isMega ? 36 : 20)) {
+            spawnParticles(sb.x, sb.y, sb.z, 1, sb.isMega ? 1 : 0, 1.1);
+          }
           const isPlayerBall = sb.ownerId === player.id;
           if (isPlayerBall && playerTrailColor && playerTrailColor !== '#e0f2fe') {
             if (playerTrailColor === '#ec4899') {
-              _trailColor.setHSL((state.clock.elapsedTime * 1.4 + i * 0.1) % 1, 0.9, 0.6);
+              _trailColor.setHSL((elapsed * 1.4 + i * 0.1) % 1, 0.9, 0.6);
             } else {
               _trailColor.set(playerTrailColor);
             }
@@ -2249,6 +2343,11 @@ function Scene({
         p.z += p.vz * dt;
         const ratio = p.life / p.maxLife;
         _partDummy.position.set(p.x, p.y, p.z);
+        _partDummy.rotation.set(
+          elapsed * 6 + i * 0.7,
+          elapsed * 5 + i * 1.1,
+          elapsed * 4,
+        );
         _partDummy.scale.setScalar(p.scale * ratio);
         _partDummy.updateMatrix();
         partMesh.setMatrixAt(i, _partDummy.matrix);
@@ -2614,9 +2713,22 @@ const SUN_FOCUS_DISTANCE = 12;
 const SUN_OFFSET: readonly [number, number, number] = [14, 28, 16];
 const SUN_SHADOW_EXTENT = 30;
 
-function SunLight(): React.ReactElement {
+const SUN_LIGHT_PRESETS: Record<
+  ArenaId,
+  {color: string; intensityMult: number; offset: [number, number, number]}
+> = {
+  snow_bowl: {color: '#fff4de', intensityMult: 1.05, offset: [14, 28, 16]},
+  alpine_village: {color: '#e8effa', intensityMult: 0.85, offset: [-12, 24, 18]},
+  frozen_lake: {color: '#fff9ed', intensityMult: 1.15, offset: [18, 25, -14]},
+  frost_fortress: {color: '#ffc69a', intensityMult: 1.15, offset: [-20, 18, -16]},
+  aurora_night: {color: '#8ecae6', intensityMult: 0.6, offset: [-14, 26, -14]},
+  glacier_maze: {color: '#eef6ff', intensityMult: 1.0, offset: [16, 24, 16]},
+};
+
+function SunLight({arenaId}: {arenaId: ArenaId}): React.ReactElement {
   const lightRef = useRef<THREE.DirectionalLight>(null);
   const {camera} = useThree();
+  const preset = SUN_LIGHT_PRESETS[arenaId] ?? SUN_LIGHT_PRESETS.snow_bowl;
 
   useFrame(() => {
     const light = lightRef.current;
@@ -2629,9 +2741,9 @@ function SunLight(): React.ReactElement {
     sunFocus.y = 0;
 
     light.position.set(
-      sunFocus.x + SUN_OFFSET[0],
-      sunFocus.y + SUN_OFFSET[1],
-      sunFocus.z + SUN_OFFSET[2],
+      sunFocus.x + preset.offset[0],
+      sunFocus.y + preset.offset[1],
+      sunFocus.z + preset.offset[2],
     );
     light.target.position.copy(sunFocus);
     light.target.updateMatrixWorld();
@@ -2640,18 +2752,18 @@ function SunLight(): React.ReactElement {
   return (
     <directionalLight
       ref={lightRef}
-      intensity={getConfig('sunIntensity')}
-      color={getConfig('sunColor')}
+      intensity={getConfig('sunIntensity') * preset.intensityMult}
+      color={preset.color}
       castShadow
-      shadow-mapSize={[1024, 1024]}
+      shadow-mapSize={[2048, 2048]}
       shadow-camera-near={0.5}
-      shadow-camera-far={90}
+      shadow-camera-far={95}
       shadow-camera-left={-SUN_SHADOW_EXTENT}
       shadow-camera-right={SUN_SHADOW_EXTENT}
       shadow-camera-top={SUN_SHADOW_EXTENT}
       shadow-camera-bottom={-SUN_SHADOW_EXTENT}
-      shadow-bias={-0.0005}
-      shadow-normalBias={0.02}
+      shadow-bias={-0.0004}
+      shadow-normalBias={0.025}
     />
   );
 }
@@ -2775,9 +2887,12 @@ export function Game({
         const renderer = new THREE.WebGLRenderer({
           ...params,
           antialias: true,
+          powerPreference: 'high-performance',
         });
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 0.68;
+        renderer.toneMappingExposure = 0.76;
         return renderer;
       } catch (err) {
         console.error(err);
@@ -2814,8 +2929,8 @@ export function Game({
       {webGlAvailable ? (
         <CanvasErrorBoundary>
           <Canvas
-            shadows
-            dpr={[1, 1.25]}
+            shadows="soft"
+            dpr={[1, 1.75]}
             camera={{
               fov: getConfig('fov'),
               near: 0.1,
@@ -2829,21 +2944,78 @@ export function Game({
             <Suspense fallback={null}>
               <CameraSetup />
 
+              {/* Procedural offline IBL environment map for realistic reflections on ice, glass, metal & paint */}
+              <Environment resolution={128} frames={1}>
+                <Lightformer
+                  form="ring"
+                  intensity={arenaId === 'aurora_night' ? 1.2 : 1.9}
+                  color={
+                    arenaId === 'aurora_night'
+                      ? '#34d399'
+                      : arenaId === 'frost_fortress'
+                        ? '#fed7aa'
+                        : '#e0f2fe'
+                  }
+                  scale={18}
+                  position={[0, 12, 0]}
+                  rotation={[Math.PI / 2, 0, 0]}
+                />
+                <Lightformer
+                  form="circle"
+                  intensity={arenaId === 'aurora_night' ? 1.5 : 3.2}
+                  color={
+                    arenaId === 'frost_fortress'
+                      ? '#fde68a'
+                      : arenaId === 'aurora_night'
+                        ? '#38bdf8'
+                        : '#fff7ed'
+                  }
+                  scale={8}
+                  position={[14, 14, 14]}
+                  target={[0, 0, 0]}
+                />
+                <Lightformer
+                  form="rect"
+                  intensity={arenaId === 'aurora_night' ? 0.6 : 1.0}
+                  color={arenaId === 'aurora_night' ? '#1e3a5f' : '#bae6fd'}
+                  scale={[30, 8, 1]}
+                  position={[0, 2, -20]}
+                />
+              </Environment>
+
               <ambientLight
-                color={arenaId === 'aurora_night' ? '#818cf8' : getConfig('ambientColor')}
+                color={
+                  arenaId === 'aurora_night'
+                    ? '#6366f1'
+                    : arenaId === 'frost_fortress'
+                      ? '#c4a1b8'
+                      : getConfig('ambientColor')
+                }
                 intensity={
                   getConfig('ambientIntensity') *
+                  (arenaId === 'aurora_night' ? 0.45 : 0.78) *
                   (getArenaMeta(arenaId).ambientBoost ?? 1)
                 }
               />
-              <SunLight />
+              <SunLight arenaId={arenaId} />
               <hemisphereLight
-                color={arenaId === 'aurora_night' ? '#38bdf8' : getConfig('hemiSkyColor')}
+                color={
+                  arenaId === 'aurora_night'
+                    ? '#38bdf8'
+                    : arenaId === 'frost_fortress'
+                      ? '#f5b7c8'
+                      : getConfig('hemiSkyColor')
+                }
                 groundColor={
-                  arenaId === 'aurora_night' ? '#0f172a' : getConfig('hemiGroundColor')
+                  arenaId === 'aurora_night'
+                    ? '#0f172a'
+                    : arenaId === 'frost_fortress'
+                      ? '#574c5e'
+                      : getConfig('hemiGroundColor')
                 }
                 intensity={
                   getConfig('hemiIntensity') *
+                  (arenaId === 'aurora_night' ? 0.75 : 1.05) *
                   (getArenaMeta(arenaId).ambientBoost ?? 1)
                 }
               />
@@ -2878,11 +3050,12 @@ export function Game({
 
               <EffectComposer>
                 <Bloom
-                  luminanceThreshold={1.8}
+                  luminanceThreshold={1.25}
                   luminanceSmoothing={0.85}
-                  intensity={0.22}
+                  intensity={arenaId === 'aurora_night' ? 0.45 : 0.28}
                   mipmapBlur
                 />
+                <Vignette eskil={false} offset={0.24} darkness={0.28} />
               </EffectComposer>
             </Suspense>
           </Canvas>
