@@ -33,7 +33,7 @@ export const CONFIG = {
     type: 'number',
     label: 'Match Duration (s)',
     group: 'Rules',
-    min: 60,
+    min: 180,
     max: 600,
     step: 30,
   },

@@ -3,7 +3,7 @@ import {WebSocketServer} from 'ws';
 
 const PORT = Number(process.env.PORT || 8080);
 
-const MAX_SLOTS = 4;
+const MAX_SLOTS = 16;
 const ARENA_RADIUS = 23;
 const MATCH_DURATION_SEC = 300;
 const SNOWBALL_SPEED = 20;
@@ -25,42 +25,30 @@ const STORM_MIN_RADIUS = 8.5;
 const SIM_TICK_MS = 33; // ~30 Hz simulation
 const BROADCAST_TICK_MS = 50; // 20 Hz state snapshots
 
-const SPAWN_CORNERS = [
-  [0, 0, 15.5],
-  [0, 0, -15.5],
-  [-15.5, 0, 0],
-  [15.5, 0, 0],
-];
+// Bit-reversed opposite-pair ordering so 2P, 4P, 8P, and 16P always spawn maximally spread & opposite
+const SPAWN_RING_ORDER = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
+const SPAWN_CORNERS = SPAWN_RING_ORDER.map((step) => {
+  const ang = (step / MAX_SLOTS) * Math.PI * 2;
+  return [+(Math.sin(ang) * 15.5).toFixed(2), 0, +(Math.cos(ang) * 15.5).toFixed(2)];
+});
 
 const SLOT_PALETTE = [
-  {
-    botName: 'Yeti',
-    color: '#2563eb',
-    pantsColor: '#1e3a8a',
-    skinColor: '#fcd5b5',
-    personality: 'hunter',
-  },
-  {
-    botName: 'Blaze',
-    color: '#dc2626',
-    pantsColor: '#7f1d1d',
-    skinColor: '#f8d0b0',
-    personality: 'rusher',
-  },
-  {
-    botName: 'Frosty',
-    color: '#16a34a',
-    pantsColor: '#14532d',
-    skinColor: '#f5c7a3',
-    personality: 'strafer',
-  },
-  {
-    botName: 'Sunny',
-    color: '#ea580c',
-    pantsColor: '#7c2d12',
-    skinColor: '#e8b48c',
-    personality: 'hunter',
-  },
+  {botName: 'Yeti', color: '#2563eb', pantsColor: '#1e3a8a', skinColor: '#fcd5b5', personality: 'hunter'},
+  {botName: 'Blaze', color: '#dc2626', pantsColor: '#7f1d1d', skinColor: '#f8d0b0', personality: 'rusher'},
+  {botName: 'Frosty', color: '#16a34a', pantsColor: '#14532d', skinColor: '#f5c7a3', personality: 'strafer'},
+  {botName: 'Sunny', color: '#ea580c', pantsColor: '#7c2d12', skinColor: '#e8b48c', personality: 'hunter'},
+  {botName: 'Glacier', color: '#0891b2', pantsColor: '#164e63', skinColor: '#f8d0b0', personality: 'strafer'},
+  {botName: 'Berry', color: '#9333ea', pantsColor: '#581c87', skinColor: '#fcd5b5', personality: 'rusher'},
+  {botName: 'Mint', color: '#059669', pantsColor: '#064e3b', skinColor: '#f5c7a3', personality: 'hunter'},
+  {botName: 'Ember', color: '#e11d48', pantsColor: '#881337', skinColor: '#e8b48c', personality: 'rusher'},
+  {botName: 'Aurora', color: '#7c3aed', pantsColor: '#4c1d95', skinColor: '#fcd5b5', personality: 'strafer'},
+  {botName: 'Polar', color: '#0284c7', pantsColor: '#0c4a6e', skinColor: '#f8d0b0', personality: 'hunter'},
+  {botName: 'Cocoa', color: '#b45309', pantsColor: '#78350f', skinColor: '#d99e73', personality: 'rusher'},
+  {botName: 'Tundra', color: '#4f46e5', pantsColor: '#312e81', skinColor: '#f5c7a3', personality: 'strafer'},
+  {botName: 'Flurry', color: '#db2777', pantsColor: '#831843', skinColor: '#fcd5b5', personality: 'hunter'},
+  {botName: 'Icicle', color: '#0d9488', pantsColor: '#134e4a', skinColor: '#f8d0b0', personality: 'strafer'},
+  {botName: 'Blizzard', color: '#ca8a04', pantsColor: '#713f12', skinColor: '#e8b48c', personality: 'rusher'},
+  {botName: 'Summit', color: '#1d4ed8', pantsColor: '#1e3a8a', skinColor: '#f5c7a3', personality: 'hunter'},
 ];
 
 const ARENA_FORTS = {
@@ -236,7 +224,13 @@ function createFighterSlot(slotIndex, activeByDefault = true) {
 function clampDurationSec(raw) {
   const n = Number(raw);
   if (!Number.isFinite(n)) return MATCH_DURATION_SEC;
-  return Math.max(60, Math.min(900, Math.round(n)));
+  return Math.max(180, Math.min(900, Math.round(n)));
+}
+
+function clampMaxPlayers(raw, fallback = MAX_SLOTS) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(2, Math.min(MAX_SLOTS, Math.round(n)));
 }
 
 function createRoom(
@@ -244,14 +238,17 @@ function createRoom(
   isPrivate,
   durationSec = MATCH_DURATION_SEC,
   arenaId = 'snow_bowl',
+  maxPlayers = MAX_SLOTS,
 ) {
   const priv = Boolean(isPrivate);
   const matchDurationSec = clampDurationSec(durationSec);
   const cleanArena = normalizeArenaId(arenaId);
+  const slotCap = clampMaxPlayers(maxPlayers, MAX_SLOTS);
   const room = {
     id: roomId,
     isPrivate: priv,
     arenaId: cleanArena,
+    maxPlayers: slotCap,
     createdAt: Date.now(),
     emptySince: null,
     roundNumber: 1,
@@ -260,7 +257,7 @@ function createRoom(
     matchDurationSec,
     timeLeft: matchDurationSec,
     stormRadius: ARENA_RADIUS,
-    fighters: Array.from({length: MAX_SLOTS}, (_, i) =>
+    fighters: Array.from({length: slotCap}, (_, i) =>
       createFighterSlot(i, !priv),
     ),
     snowballs: [],
@@ -821,7 +818,7 @@ function assignPlayerToRoom(ws, clientId, room, playerName, outfit) {
     slotIndex: freeSlot.slotIndex,
     clientId,
     humanCount: getHumanCount(room),
-    maxPlayers: MAX_SLOTS,
+    maxPlayers: room.maxPlayers || MAX_SLOTS,
     roundNumber: room.roundNumber,
     timeLeft: room.timeLeft,
     launchTimer: room.launchTimer,
@@ -832,7 +829,7 @@ function assignPlayerToRoom(ws, clientId, room, playerName, outfit) {
     type: 'room_meta',
     roomId: room.id,
     humanCount: getHumanCount(room),
-    maxPlayers: MAX_SLOTS,
+    maxPlayers: room.maxPlayers || MAX_SLOTS,
     joinedName: cleanName,
     slotIndex: freeSlot.slotIndex,
   });
@@ -863,7 +860,7 @@ function removePlayerFromRoom(room, slotIndex) {
       type: 'room_meta',
       roomId: room.id,
       humanCount: humans,
-      maxPlayers: MAX_SLOTS,
+      maxPlayers: room.maxPlayers || MAX_SLOTS,
       leftName,
       slotIndex,
     });
@@ -914,8 +911,10 @@ wss.on('connection', (ws) => {
         currentSlot = -1;
       }
       let targetRoom = null;
+      const desiredCap = clampMaxPlayers(msg.maxPlayers, MAX_SLOTS);
       for (const room of rooms.values()) {
-        if (!room.isPrivate && getHumanCount(room) < MAX_SLOTS) {
+        const cap = room.maxPlayers || MAX_SLOTS;
+        if (!room.isPrivate && getHumanCount(room) < cap) {
           targetRoom = room;
           break;
         }
@@ -926,6 +925,7 @@ wss.on('connection', (ws) => {
           false,
           msg.durationSec,
           msg.arenaId,
+          desiredCap,
         );
       }
       const slot = assignPlayerToRoom(ws, clientId, targetRoom, msg.name, msg.outfit);
@@ -947,6 +947,7 @@ wss.on('connection', (ws) => {
         msg.isPrivate !== false,
         msg.durationSec,
         msg.arenaId,
+        clampMaxPlayers(msg.maxPlayers, MAX_SLOTS),
       );
       const slot = assignPlayerToRoom(ws, clientId, room, msg.name, msg.outfit);
       if (slot) {

@@ -170,6 +170,7 @@ export class MultiplayerClient {
     isPrivate?: boolean;
     durationSec?: number;
     arenaId?: string;
+    maxPlayers?: number;
     outfit?: {color: string; pantsColor: string; hat: string};
   } | null = null;
   private visibilityHandler: (() => void) | null = null;
@@ -295,6 +296,7 @@ export class MultiplayerClient {
     isPrivate?: boolean;
     durationSec?: number;
     arenaId?: string;
+    maxPlayers?: number;
     outfit?: {color: string; pantsColor: string; hat: string};
   }): Promise<RoomSessionInfo> {
     this.disconnect();
@@ -312,6 +314,7 @@ export class MultiplayerClient {
       isPrivate?: boolean;
       durationSec?: number;
       arenaId?: string;
+      maxPlayers?: number;
       outfit?: {color: string; pantsColor: string; hat: string};
     },
     isReconnect: boolean,
@@ -355,6 +358,7 @@ export class MultiplayerClient {
             isPrivate: options.isPrivate,
             durationSec: options.durationSec,
             arenaId: options.arenaId,
+            maxPlayers: options.maxPlayers,
             outfit: options.outfit,
           }),
         );
@@ -421,7 +425,7 @@ export class MultiplayerClient {
             slotIndex: msg.slotIndex,
             clientId: msg.clientId,
             humanCount: msg.humanCount,
-            maxPlayers: msg.maxPlayers ?? 4,
+            maxPlayers: msg.maxPlayers ?? 16,
             roundNumber: msg.roundNumber ?? 1,
           };
           this.session = info;
@@ -432,6 +436,7 @@ export class MultiplayerClient {
             isPrivate: info.isPrivate,
             durationSec: options.durationSec,
             arenaId: info.arenaId,
+            maxPlayers: info.maxPlayers,
             outfit: options.outfit,
           };
           this.latestSnapshot = {

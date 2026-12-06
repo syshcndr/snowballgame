@@ -62,13 +62,22 @@ import {
   type RoomSessionInfo,
 } from './utils/multiplayerClient';
 import {
+  DAILY_QUESTS,
+  getDailyBonusInfo,
+  getLevelInfo,
+  getNextUnlockGoal,
   getOutfitById,
+  getQuestProgress,
+  getTodayDateStr,
+  getTrailById,
   HAT_CATALOG,
   type HatStyle,
   loadPlayerProfile,
   OUTFIT_CATALOG,
   type PlayerProfile,
   savePlayerProfile,
+  TRAIL_CATALOG,
+  type TrailStyle,
 } from './utils/progression';
 import {
   usePlayground,
@@ -166,28 +175,78 @@ export default function App() {
       ? window.innerWidth < 640 || window.innerHeight < 520
       : false,
   );
+  const [isPortrait, setIsPortrait] = useState(() =>
+    typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
+  );
+  const [dismissedRotatePrompt, setDismissedRotatePrompt] = useState(false);
+
+  const tryLockLandscape = useCallback(() => {
+    try {
+      const orient = (window.screen as unknown as {orientation?: {lock?: (o: string) => Promise<void>}})?.orientation;
+      if (orient && typeof orient.lock === 'function') {
+        orient.lock('landscape').catch(() => {
+          // Browsers require fullscreen or portal support for orientation lock
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     const onResize = () => {
       setIsSmallViewport(window.innerWidth < 640 || window.innerHeight < 520);
+      setIsPortrait(window.innerHeight > window.innerWidth);
     };
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
   }, []);
   const isCompactHud = showTouchControls || isSmallViewport;
   const [roundCoinsEarned, setRoundCoinsEarned] = useState(0);
+  const [roundXpEarned, setRoundXpEarned] = useState(0);
+  const [hitMarker, setHitMarker] = useState<{
+    id: number;
+    isKo: boolean;
+    damage: number;
+  } | null>(null);
+  const [autoNextSec, setAutoNextSec] = useState<number | null>(null);
+  const [showMobileOptions, setShowMobileOptions] = useState(false);
   const matchRewardedRef = useRef(false);
-  const [matchTimeMode, setMatchTimeMode] = useState<'2' | '5' | 'custom'>('2');
-  const [customMinutes, setCustomMinutes] = useState<number>(3);
+  const [matchTimeMode, setMatchTimeMode] = useState<'3' | '5' | 'custom'>('3');
+  const [customMinutes, setCustomMinutes] = useState<number>(4);
+  const [playersMode, setPlayersMode] = useState<'4' | '8' | '16' | 'custom'>('16');
+  const [customPlayers, setCustomPlayers] = useState<number>(6);
   const [selectedArena, setSelectedArena] = useState<ArenaId>('snow_bowl');
 
+  const selectedPlayersCount =
+    playersMode === '4'
+      ? 4
+      : playersMode === '8'
+        ? 8
+        : playersMode === '16'
+          ? 16
+          : Math.max(2, Math.min(16, Math.round(customPlayers || 6)));
+
+  useEffect(() => {
+    setCompetitorCount(selectedPlayersCount);
+  }, [selectedPlayersCount]);
+
   const selectedDurationSec =
-    matchTimeMode === '2'
-      ? 120
+    matchTimeMode === '3'
+      ? 180
       : matchTimeMode === '5'
         ? 300
-        : Math.max(1, Math.min(15, Math.round(customMinutes || 3))) * 60;
+        : Math.max(3, Math.min(15, Math.round(customMinutes || 3))) * 60;
 
   const activeOutfit = getOutfitById(profile.equippedOutfit);
+  const activeTrail = getTrailById(profile.equippedTrail);
+  const levelInfo = getLevelInfo(profile.xp);
+  const dailyBonus = getDailyBonusInfo(profile);
+  const nextUnlockGoal = getNextUnlockGoal(profile);
   const playerOutfitProp = React.useMemo(
     () => ({
       color: activeOutfit.jacket,
@@ -197,14 +256,91 @@ export default function App() {
     [activeOutfit.jacket, activeOutfit.pants, profile.equippedHat],
   );
 
-  const handlePlayerKo = useCallback((streak: number) => {
-    const bonus = 15 + (streak >= 2 ? 10 : 0);
-    setRoundCoinsEarned((c) => c + bonus);
+  const handlePlayerHit = useCallback((isKo: boolean, damage: number) => {
+    const id = Date.now() + Math.random();
+    setHitMarker({id, isKo, damage});
+    window.setTimeout(() => {
+      setHitMarker((prev) => (prev && prev.id === id ? null : prev));
+    }, isKo ? 650 : 380);
+  }, []);
+
+  const handleClaimDailyBonus = useCallback(() => {
+    const bonus = getDailyBonusInfo(profile);
+    if (!bonus.canClaim) return;
+    gameAudio.playPowerupChime();
     setProfile((prev) => {
       const next: PlayerProfile = {
         ...prev,
-        coins: prev.coins + bonus,
+        coins: prev.coins + bonus.rewardCoins,
+        xp: prev.xp + 25,
+        lastDailyClaim: getTodayDateStr(),
+        dailyStreak: bonus.nextDay,
+      };
+      savePlayerProfile(next);
+      return next;
+    });
+  }, [profile]);
+
+  const handlePlayerKo = useCallback((streak: number) => {
+    const bonus = 15 + (streak >= 2 ? 10 : 0);
+    const xpGain = 20 + (streak >= 2 ? 10 : 0);
+    let questBonusCoins = 0;
+    let questBonusXp = 0;
+    let completedQuestTitle: string | null = null;
+    setProfile((prev) => {
+      const today = getTodayDateStr();
+      const q =
+        prev.quests.date === today
+          ? {...prev.quests, claimedIds: [...prev.quests.claimedIds]}
+          : {date: today, kosToday: 0, matchesToday: 0, bestStreakToday: 0, claimedIds: []};
+      q.kosToday += 1;
+      q.bestStreakToday = Math.max(q.bestStreakToday, streak);
+      for (const quest of DAILY_QUESTS) {
+        const prog = getQuestProgress(quest, q);
+        if (prog.completed && !prog.claimed) {
+          q.claimedIds.push(quest.id);
+          questBonusCoins += quest.rewardCoins;
+          questBonusXp += quest.rewardXp;
+          completedQuestTitle = `${quest.title} (+${quest.rewardCoins} coins!)`;
+        }
+      }
+      const next: PlayerProfile = {
+        ...prev,
+        coins: prev.coins + bonus + questBonusCoins,
+        xp: prev.xp + xpGain + questBonusXp,
         totalKos: prev.totalKos + 1,
+        quests: q,
+      };
+      savePlayerProfile(next);
+      return next;
+    });
+    setRoundCoinsEarned((c) => c + bonus + questBonusCoins);
+    setRoundXpEarned((x) => x + xpGain + questBonusXp);
+    if (completedQuestTitle) {
+      setMpToast(`QUEST DONE: ${completedQuestTitle}`);
+      window.setTimeout(() => setMpToast(null), 3200);
+    }
+  }, []);
+
+  const handleBuyOrEquipTrail = useCallback((trailId: TrailStyle, price: number) => {
+    gameAudio.playCrispClick();
+    setProfile((prev) => {
+      const owned = prev.ownedTrails.includes(trailId);
+      if (owned) {
+        const next = {...prev, equippedTrail: trailId};
+        savePlayerProfile(next);
+        return next;
+      }
+      if (prev.coins < price) {
+        gameAudio.playErrorBuzz();
+        return prev;
+      }
+      gameAudio.playPowerupChime();
+      const next: PlayerProfile = {
+        ...prev,
+        coins: prev.coins - price,
+        ownedTrails: [...prev.ownedTrails, trailId],
+        equippedTrail: trailId,
       };
       savePlayerProfile(next);
       return next;
@@ -448,6 +584,8 @@ export default function App() {
       setConnectStatus('CONNECTING...');
       setMpError(null);
       setRoundCoinsEarned(0);
+      setRoundXpEarned(0);
+      setAutoNextSec(null);
       matchRewardedRef.current = false;
 
       try {
@@ -474,15 +612,41 @@ export default function App() {
           );
         };
 
-        const info = await client.connectAndJoin({
+        const connectPromise = client.connectAndJoin({
           mode,
           name: finalName,
           roomId: overrideRoomId ?? roomCodeInput.trim().toUpperCase(),
           isPrivate: mode === 'create_room',
           durationSec: selectedDurationSec,
           arenaId: selectedArena,
+          maxPlayers: selectedPlayersCount,
           outfit: playerOutfitProp,
         });
+
+        // For Quick Play, never let a cold-starting server stall conversion:
+        // if no reply in 2.5s, drop straight into an instant live match while server warms up!
+        let info: RoomSessionInfo | null = null;
+        if (mode === 'quick_join') {
+          let fallbackTimer: number | null = null;
+          const result = await Promise.race([
+            connectPromise.then((res) => ({kind: 'ok' as const, res})),
+            new Promise<{kind: 'timeout'}>((resolve) => {
+              fallbackTimer = window.setTimeout(() => resolve({kind: 'timeout'}), 2500);
+            }),
+          ]);
+          if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+          if (result.kind === 'timeout') {
+            client.disconnect();
+            prewarmMultiplayerServer();
+            setMpToast('INSTANT MATCH! Server warming up for next round');
+            window.setTimeout(() => setMpToast(null), 3000);
+            initGame();
+            return;
+          }
+          info = result.res;
+        } else {
+          info = await connectPromise;
+        }
 
         mpClientRef.current = client;
         setRoomSession(info);
@@ -492,7 +656,7 @@ export default function App() {
         ) {
           setSelectedArena(info.arenaId as ArenaId);
         }
-        setCompetitorCount(4);
+        setCompetitorCount(info.maxPlayers || selectedPlayersCount);
         setIsGameMenuOpen(false);
         setIsHowToPlayOpen(false);
         setShowDesktopHint(true);
@@ -504,9 +668,17 @@ export default function App() {
           timer: getConfig('matchDurationSec'),
         }));
       } catch (err) {
-        const message =
-          err instanceof Error ? err.message : 'Failed to join online room.';
-        setMpError(message);
+        if (mode === 'quick_join') {
+          // Seamless fallback into instant playable match on Quick Play error
+          prewarmMultiplayerServer();
+          setMpToast('INSTANT MATCH! Playing with arena bots');
+          window.setTimeout(() => setMpToast(null), 2800);
+          initGame();
+        } else {
+          const message =
+            err instanceof Error ? err.message : 'Failed to join online room.';
+          setMpError(message);
+        }
       } finally {
         setIsConnecting(false);
       }
@@ -517,7 +689,9 @@ export default function App() {
       roomCodeInput,
       selectedDurationSec,
       selectedArena,
+      selectedPlayersCount,
       playerOutfitProp,
+      initGame,
     ],
   );
 
@@ -620,20 +794,68 @@ export default function App() {
     ) {
       matchRewardedRef.current = true;
       const finishCoins = gameState.status === 'VICTORY' ? 50 : 20;
-      setRoundCoinsEarned((c) => c + finishCoins);
+      const finishXp = gameState.status === 'VICTORY' ? 80 : 40;
+      let questCoins = 0;
+      let questXp = 0;
       setProfile((prev) => {
+        const today = getTodayDateStr();
+        const q =
+          prev.quests.date === today
+            ? {...prev.quests, claimedIds: [...prev.quests.claimedIds]}
+            : {date: today, kosToday: 0, matchesToday: 0, bestStreakToday: 0, claimedIds: []};
+        q.matchesToday += 1;
+        for (const quest of DAILY_QUESTS) {
+          const prog = getQuestProgress(quest, q);
+          if (prog.completed && !prog.claimed) {
+            q.claimedIds.push(quest.id);
+            questCoins += quest.rewardCoins;
+            questXp += quest.rewardXp;
+          }
+        }
         const next: PlayerProfile = {
           ...prev,
-          coins: prev.coins + finishCoins,
+          coins: prev.coins + finishCoins + questCoins,
+          xp: prev.xp + finishXp + questXp,
           wins: prev.wins + (gameState.status === 'VICTORY' ? 1 : 0),
+          matchesPlayed: prev.matchesPlayed + 1,
+          quests: q,
         };
         savePlayerProfile(next);
         return next;
       });
+      setRoundCoinsEarned((c) => c + finishCoins + questCoins);
+      setRoundXpEarned((x) => x + finishXp + questXp);
+      setAutoNextSec(5);
     } else if (gameState.status === 'PLAYING') {
       matchRewardedRef.current = false;
+      setAutoNextSec(null);
+    } else if (gameState.status === 'START') {
+      setAutoNextSec(null);
     }
   }, [gameState.status, isGameMenuOpen, isHowToPlayOpen]);
+
+  // 5-second Auto-Next-Round Countdown on Victory / Game Over to boost multi-round playtime
+  useEffect(() => {
+    if (
+      autoNextSec === null ||
+      (gameState.status !== 'VICTORY' && gameState.status !== 'GAME_OVER')
+    ) {
+      return;
+    }
+    if (autoNextSec <= 0) {
+      setAutoNextSec(null);
+      if (roomSession || gameState.status === 'VICTORY') {
+        resetGame();
+      } else {
+        initGame();
+      }
+      return;
+    }
+    const t = window.setTimeout(() => {
+      setAutoNextSec((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(t);
+  }, [autoNextSec, gameState.status, roomSession, resetGame, initGame]);
 
   // Clean up WebSocket on unmount
   useEffect(() => {
@@ -812,8 +1034,29 @@ export default function App() {
           playerOutfit={playerOutfitProp}
           matchDurationSec={selectedDurationSec}
           arenaId={selectedArena}
+          playerTrailColor={activeTrail.color}
           onPlayerKo={handlePlayerKo}
+          onPlayerHit={handlePlayerHit}
         />
+
+        {/* Crisp Juicy Hitmarker & Damage Popup */}
+        {gameState.status === 'PLAYING' &&
+          !isGameMenuOpen &&
+          !isHowToPlayOpen &&
+          hitMarker && (
+            <div
+              key={hitMarker.id}
+              className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center">
+              <div
+                className={`px-3 py-1 rounded-full font-black tracking-wide shadow-lg border animate-bounce ${
+                  hitMarker.isKo
+                    ? 'bg-amber-400/95 border-white text-slate-950 text-base sm:text-xl'
+                    : 'bg-sky-500/85 border-sky-200 text-white text-xs sm:text-sm'
+                }`}>
+                {hitMarker.isKo ? '❄️ KO! +25' : `-${hitMarker.damage}`}
+              </div>
+            </div>
+          )}
 
         {/* Top-Left Vertical Leaderboard + HP + Snowball Box (Ultra-Minimal on Portrait & Landscape Mobile) */}
         {gameState.status === 'PLAYING' &&
@@ -867,40 +1110,50 @@ export default function App() {
                     className={`flex flex-col ${
                       isCompactHud ? 'mt-1 gap-0.5' : 'gap-1'
                     }`}>
-                    {hud.standings.map((entry) => (
-                      <div
-                        key={entry.id}
-                        className={`flex items-center justify-between border font-bold ${
-                          isCompactHud
-                            ? 'gap-1 px-1 py-0.5 rounded-md text-[9px]'
-                            : 'gap-2 px-2 py-1 rounded-lg text-xs'
-                        } ${
-                          entry.isLeader
-                            ? 'bg-amber-500/20 border-amber-400/70 text-amber-200'
-                            : entry.isPlayer
-                              ? 'bg-blue-600/30 border-blue-400/60 text-white'
-                              : 'bg-slate-900/65 border-slate-700/70 text-slate-300'
-                        }`}>
-                        <div className="flex items-center gap-1 min-w-0">
-                          <span
-                            className={`opacity-85 shrink-0 ${
-                              isCompactHud ? 'w-3.5 text-[8px]' : 'w-5 text-[11px]'
-                            }`}>
-                            #{entry.rank}
+                    {(() => {
+                      const topEntries = hud.standings.slice(0, 5);
+                      const localOutsideTop =
+                        hud.standings.length > 5
+                          ? hud.standings.find((e) => e.isPlayer && e.rank > 5)
+                          : undefined;
+                      const rows = localOutsideTop
+                        ? [...topEntries, localOutsideTop]
+                        : topEntries;
+                      return rows.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className={`flex items-center justify-between border font-bold ${
+                            isCompactHud
+                              ? 'gap-1 px-1 py-0.5 rounded-md text-[9px]'
+                              : 'gap-2 px-2 py-1 rounded-lg text-xs'
+                          } ${
+                            entry.isLeader
+                              ? 'bg-amber-500/20 border-amber-400/70 text-amber-200'
+                              : entry.isPlayer
+                                ? 'bg-blue-600/30 border-blue-400/60 text-white'
+                                : 'bg-slate-900/65 border-slate-700/70 text-slate-300'
+                          }`}>
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span
+                              className={`opacity-85 shrink-0 ${
+                                isCompactHud ? 'w-4 text-[8px]' : 'w-6 text-[11px]'
+                              }`}>
+                              #{entry.rank}
+                            </span>
+                            <span
+                              className={`rounded-full shrink-0 ${
+                                isCompactHud ? 'w-1.5 h-1.5' : 'w-2 h-2'
+                              }`}
+                              style={{backgroundColor: entry.color}}
+                            />
+                            <span className="truncate">{entry.name}</span>
+                          </div>
+                          <span className="tabular-nums text-white shrink-0">
+                            {entry.score}
                           </span>
-                          <span
-                            className={`rounded-full shrink-0 ${
-                              isCompactHud ? 'w-1.5 h-1.5' : 'w-2 h-2'
-                            }`}
-                            style={{backgroundColor: entry.color}}
-                          />
-                          <span className="truncate">{entry.name}</span>
                         </div>
-                        <span className="tabular-nums text-white shrink-0">
-                          {entry.score}
-                        </span>
-                      </div>
-                    ))}
+                      ));
+                    })()}
                   </div>
                 )}
               </div>
@@ -1139,30 +1392,40 @@ export default function App() {
             isCompactHud ? 'p-1.5' : 'p-3'
           }`}>
           <div
-            className={`w-full max-h-[calc(100dvh-10px)] overflow-y-auto flex items-stretch justify-center ${
+            className={`w-full max-h-[calc(100dvh-16px)] overflow-y-auto flex items-stretch justify-center ${
               isCompactHud
-                ? 'max-w-sm flex-col gap-2'
-                : 'max-w-3xl flex-row gap-3'
+                ? isPortrait
+                  ? 'max-w-sm flex-col gap-2'
+                  : 'max-w-lg flex-col gap-2'
+                : 'max-w-4xl flex-row gap-4'
             }`}>
             {/* Left Panel: Main Match Setup */}
             <div
               className={`w-full flex flex-col items-center bg-slate-900/90 backdrop-blur-md border-2 border-sky-400/50 shadow-2xl ${
                 isCompactHud
                   ? 'rounded-xl p-2.5 gap-1.5'
-                  : 'md:w-[54%] rounded-2xl p-5 gap-2.5'
+                  : 'md:w-[55%] rounded-2xl p-6 gap-3.5'
               }`}>
-              <div className="w-full flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-amber-300">
-                  <Trophy size={isCompactHud ? 13 : 16} />
+              <div className="w-full flex items-center justify-between gap-2">
+                {/* XP Level & Rank Badge */}
+                <div className="flex items-center gap-1.5 min-w-0">
                   <span
-                    className={`font-bold uppercase tracking-wider text-sky-300 ${
-                      isCompactHud ? 'text-[10px]' : 'text-[11px]'
+                    className={`rounded-full bg-sky-500/25 border border-sky-300/60 text-sky-200 font-black whitespace-nowrap ${
+                      isCompactHud ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-0.5 text-[11px]'
                     }`}>
-                    Snow Bowl Arena
+                    Lv.{levelInfo.level} {levelInfo.title}
                   </span>
+                  {!isCompactHud && (
+                    <div className="w-16 h-1.5 rounded-full bg-slate-800 overflow-hidden border border-slate-700">
+                      <div
+                        className="h-full bg-sky-400"
+                        style={{width: `${levelInfo.progressPct}%`}}
+                      />
+                    </div>
+                  )}
                 </div>
                 <div
-                  className={`flex items-center gap-1 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 font-black ${
+                  className={`flex items-center gap-1 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 font-black shrink-0 ${
                     isCompactHud
                       ? 'px-2 py-0.5 text-[10px]'
                       : 'px-2.5 py-0.5 text-xs'
@@ -1174,10 +1437,46 @@ export default function App() {
 
               <h1
                 className={`leading-tight font-black text-sky-300 text-center ${
-                  isCompactHud ? 'text-xl' : 'text-3xl sm:text-4xl'
+                  isCompactHud ? 'text-xl' : 'text-4xl sm:text-5xl'
                 }`}>
                 {getConfig('title')}
               </h1>
+
+              {/* Daily Comeback Bonus Banner (1-Tap Claim) */}
+              {dailyBonus.canClaim && (
+                <button
+                  type="button"
+                  onClick={handleClaimDailyBonus}
+                  className={`w-full flex items-center justify-between rounded-xl bg-gradient-to-r from-amber-500/25 to-emerald-500/25 hover:from-amber-500/35 hover:to-emerald-500/35 border border-amber-300/70 text-amber-100 font-black transition-colors ${
+                    isCompactHud ? 'px-2.5 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'
+                  }`}>
+                  <span className="flex items-center gap-1.5">
+                    <Sparkles size={isCompactHud ? 12 : 14} className="text-amber-300" />
+                    <span>Day {dailyBonus.nextDay} Daily Bonus</span>
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+                    CLAIM +{dailyBonus.rewardCoins}
+                  </span>
+                </button>
+              )}
+
+              {/* Mobile Above-The-Fold Hero PLAY Button (Maximizes Mobile Gameplay Conversion!) */}
+              {isCompactHud && (
+                <button
+                  type="button"
+                  disabled={isConnecting}
+                  onClick={() => {
+                    tryLockLandscape();
+                    gameAudio.playConfirmSelect();
+                    void joinOnlineMatch('quick_join');
+                  }}
+                  className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-300 hover:from-amber-300 hover:to-yellow-200 disabled:opacity-60 text-slate-950 font-black text-sm tracking-wide shadow-[0_0_18px_rgba(251,191,36,0.45)] flex items-center justify-center gap-2">
+                  <Play size={17} fill="currentColor" />
+                  <span>
+                    {isConnecting ? connectStatus : `PLAY NOW (${selectedPlayersCount}P)`}
+                  </span>
+                </button>
+              )}
 
               {!isCompactHud && (
                 <p className="text-slate-200 text-xs sm:text-sm text-center line-clamp-2">
@@ -1186,6 +1485,24 @@ export default function App() {
                 </p>
               )}
 
+              {/* Mobile Compact Toggle for Match Settings */}
+              {isCompactHud && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    gameAudio.playCrispClick();
+                    setShowMobileOptions((prev) => !prev);
+                  }}
+                  className="w-full py-1 rounded-lg bg-slate-800/90 border border-slate-700 text-sky-200 text-[10px] font-bold">
+                  {showMobileOptions
+                    ? '▲ Hide Match Settings'
+                    : `▼ Customize (${selectedDurationSec / 60}m · ${selectedPlayersCount}P · ${playerName || 'Player'})`}
+                </button>
+              )}
+
+              {/* Player Name, Time & Players Settings (Always visible on desktop; collapsible on mobile) */}
+              {(!isCompactHud || showMobileOptions) && (
+                <>
               {/* Player Name Input */}
               <div className="w-full flex items-center gap-1.5">
                 <label
@@ -1208,7 +1525,7 @@ export default function App() {
                 />
               </div>
 
-              {/* Match Duration Selector: Quick 2 Min / 5 Min / Custom */}
+              {/* Match Duration Selector: Quick 3 Min / 5 Min / Custom */}
               <div className="w-full flex items-center justify-between gap-1.5">
                 <span
                   className={`font-bold uppercase tracking-wider text-sky-200 shrink-0 ${
@@ -1219,7 +1536,7 @@ export default function App() {
                 <div className="flex items-center gap-1 flex-1 justify-end">
                   {(
                     [
-                      {id: '2', label: '2 Min'},
+                      {id: '3', label: '3 Min'},
                       {id: '5', label: '5 Min'},
                       {id: 'custom', label: 'Custom'},
                     ] as const
@@ -1247,14 +1564,14 @@ export default function App() {
                     <div className="flex items-center gap-1 ml-0.5">
                       <input
                         type="number"
-                        min={1}
+                        min={3}
                         max={15}
                         value={customMinutes}
                         onChange={(e) =>
                           setCustomMinutes(
                             Math.max(
-                              1,
-                              Math.min(15, Number(e.target.value) || 1),
+                              3,
+                              Math.min(15, Number(e.target.value) || 3),
                             ),
                           )
                         }
@@ -1269,7 +1586,7 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Players Count Selector (Directly Below Time) */}
+              {/* Players Count Selector: 4P / 8P / 16P / Custom (2-16) */}
               <div className="w-full flex items-center justify-between gap-1.5">
                 <span
                   className={`font-bold uppercase tracking-wider text-sky-200 shrink-0 ${
@@ -1277,29 +1594,61 @@ export default function App() {
                   }`}>
                   Players
                 </span>
-                <div className="flex items-center gap-1 flex-1 justify-end">
-                  {[2, 3, 4].map((count) => (
+                <div className="flex items-center gap-1 flex-1 justify-end flex-wrap">
+                  {(
+                    [
+                      {id: '4', label: '4P'},
+                      {id: '8', label: '8P'},
+                      {id: '16', label: '16P'},
+                      {id: 'custom', label: 'Custom'},
+                    ] as const
+                  ).map((opt) => (
                     <button
-                      key={count}
+                      key={opt.id}
                       type="button"
                       onClick={() => {
                         gameAudio.playCrispClick();
-                        setCompetitorCount(count);
+                        setPlayersMode(opt.id);
                       }}
                       className={`rounded-lg font-bold border transition-colors ${
                         isCompactHud
-                          ? 'px-2.5 py-0.5 text-[10px]'
-                          : 'px-3 py-1 text-[11px]'
+                          ? 'px-2 py-0.5 text-[10px]'
+                          : 'px-2.5 py-1 text-[11px]'
                       } ${
-                        competitorCount === count
+                        playersMode === opt.id
                           ? 'bg-sky-500 border-sky-200 text-slate-950'
                           : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
                       }`}>
-                      {count}P
+                      {opt.label}
                     </button>
                   ))}
+                  {playersMode === 'custom' && (
+                    <div className="flex items-center gap-1 ml-0.5">
+                      <input
+                        type="number"
+                        min={2}
+                        max={16}
+                        value={customPlayers}
+                        onChange={(e) =>
+                          setCustomPlayers(
+                            Math.max(
+                              2,
+                              Math.min(16, Number(e.target.value) || 2),
+                            ),
+                          )
+                        }
+                        aria-label="Custom players count"
+                        className="w-10 px-1 py-0.5 rounded-lg bg-slate-950 border border-sky-400/50 text-white text-[11px] font-bold text-center tabular-nums focus:outline-none focus:border-amber-400"
+                      />
+                      <span className="text-[10px] text-slate-300 font-bold">
+                        P
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
+                </>
+              )}
 
               {/* Arena Selector (6 Maps, Live 3D Preview Behind Card) */}
               <div className="w-full flex flex-col gap-1">
@@ -1342,25 +1691,23 @@ export default function App() {
 
               {/* Primary Online Multiplayer CTAs */}
               <div className="w-full flex flex-col gap-1.5 pt-0.5">
-                <button
-                  type="button"
-                  disabled={isConnecting}
-                  onClick={() => {
-                    gameAudio.playConfirmSelect();
-                    void joinOnlineMatch('quick_join');
-                  }}
-                  autoFocus
-                  data-testid="quick-play-button"
-                  className={`w-full bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 rounded-xl font-black transition-colors flex items-center justify-center gap-1.5 shadow-lg ${
-                    isCompactHud
-                      ? 'min-h-[36px] px-3 py-1.5 text-xs'
-                      : 'min-h-[46px] px-4 py-2 text-base'
-                  }`}>
-                  <Globe size={isCompactHud ? 15 : 18} />
-                  <span>
-                    {isConnecting ? connectStatus : 'QUICK PLAY (ONLINE)'}
-                  </span>
-                </button>
+                {!isCompactHud && (
+                  <button
+                    type="button"
+                    disabled={isConnecting}
+                    onClick={() => {
+                      gameAudio.playConfirmSelect();
+                      void joinOnlineMatch('quick_join');
+                    }}
+                    autoFocus
+                    data-testid="quick-play-button"
+                    className="w-full min-h-[52px] px-5 py-2.5 text-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 rounded-xl font-black transition-colors flex items-center justify-center gap-2 shadow-lg">
+                    <Globe size={20} />
+                    <span>
+                      {isConnecting ? connectStatus : `QUICK PLAY (${selectedPlayersCount}P)`}
+                    </span>
+                  </button>
+                )}
 
                 <div className="w-full grid grid-cols-2 gap-1.5">
                   <button
@@ -1472,7 +1819,7 @@ export default function App() {
                 className={`w-full flex flex-col bg-slate-900/90 backdrop-blur-md border-2 border-amber-400/45 shadow-2xl ${
                   isCompactHud
                     ? 'rounded-xl p-2.5 gap-1.5'
-                    : 'md:w-[46%] rounded-2xl p-4 gap-2.5'
+                    : 'md:w-[45%] rounded-2xl p-5 gap-3'
                 }`}>
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-amber-300 font-black text-sm tracking-wide">
@@ -1572,6 +1919,55 @@ export default function App() {
                             <span className="flex items-center gap-0.5 text-[10px] text-amber-300">
                               {!canAfford && <Lock size={9} />}
                               {hat.price}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Snowball Trail Picker */}
+              <div className="flex flex-col gap-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                  Snowball Trail
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {TRAIL_CATALOG.map((trail) => {
+                    const owned = profile.ownedTrails.includes(trail.id);
+                    const equipped = profile.equippedTrail === trail.id;
+                    const canAfford = profile.coins >= trail.price;
+                    return (
+                      <button
+                        key={trail.id}
+                        type="button"
+                        onClick={() =>
+                          handleBuyOrEquipTrail(trail.id, trail.price)
+                        }
+                        className={`flex items-center justify-between px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                          equipped
+                            ? 'bg-sky-500/25 border-sky-300 text-white'
+                            : owned
+                              ? 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-200'
+                              : canAfford
+                                ? 'bg-slate-800/90 hover:bg-slate-700 border-amber-400/50 text-amber-100'
+                                : 'bg-slate-950/70 border-slate-800 text-slate-500'
+                        }`}>
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="w-3 h-3 rounded-full border border-white/50 shrink-0"
+                            style={{backgroundColor: trail.color}}
+                          />
+                          <span className="truncate">{trail.name}</span>
+                        </span>
+                        <span className="shrink-0 ml-1">
+                          {equipped ? (
+                            <Check size={12} className="text-sky-300" />
+                          ) : owned ? null : (
+                            <span className="flex items-center gap-0.5 text-[10px] text-amber-300">
+                              {!canAfford && <Lock size={9} />}
+                              {trail.price}
                             </span>
                           )}
                         </span>
@@ -1788,15 +2184,72 @@ export default function App() {
                 : `Your Score: ${gameState.score} pts — beat #1 next match!`}
             </p>
 
-            {roundCoinsEarned > 0 && (
-              <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/60 text-amber-200 text-xs font-black">
-                <Coins size={14} className="text-amber-300" />
-                <span>+{roundCoinsEarned} Snow Coins Earned!</span>
+            {(roundCoinsEarned > 0 || roundXpEarned > 0) && (
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                {roundCoinsEarned > 0 && (
+                  <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-400/60 text-amber-200 text-xs font-black">
+                    <Coins size={13} className="text-amber-300" />
+                    <span>+{roundCoinsEarned} Coins</span>
+                  </div>
+                )}
+                {roundXpEarned > 0 && (
+                  <div className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/20 border border-sky-400/60 text-sky-200 text-xs font-black">
+                    <Sparkles size={13} className="text-sky-300" />
+                    <span>
+                      +{roundXpEarned} XP (Lv.{levelInfo.level})
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 
-            {/* Final 4-Player Leaderboard Podium */}
-            <div className="w-full flex flex-col gap-1.5 bg-slate-950/75 p-2.5 rounded-xl border border-slate-800">
+            {/* Next Unlock Progress Goal ("Play 1 more round!" Hook) */}
+            {nextUnlockGoal && (
+              <div className="w-full bg-slate-950/80 border border-amber-400/35 rounded-xl px-3 py-2 flex flex-col gap-1">
+                <div className="flex items-center justify-between text-[11px] font-bold">
+                  <span className="text-amber-200">
+                    {nextUnlockGoal.remaining === 0
+                      ? `Unlocked! Ready to buy: ${nextUnlockGoal.name}`
+                      : `${nextUnlockGoal.remaining} more coins for ${nextUnlockGoal.name}`}
+                  </span>
+                  <span className="text-sky-300 tabular-nums">
+                    {nextUnlockGoal.progressPct}%
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all"
+                    style={{width: `${nextUnlockGoal.progressPct}%`}}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Daily Quests Mini Progress */}
+            <div className="w-full grid grid-cols-3 gap-1.5">
+              {DAILY_QUESTS.map((q) => {
+                const prog = getQuestProgress(q, profile.quests);
+                return (
+                  <div
+                    key={q.id}
+                    className={`rounded-lg px-2 py-1 border text-[10px] font-bold flex flex-col ${
+                      prog.claimed
+                        ? 'bg-emerald-950/70 border-emerald-400/50 text-emerald-200'
+                        : 'bg-slate-950/70 border-slate-700 text-slate-300'
+                    }`}>
+                    <span className="truncate">{q.title}</span>
+                    <span className="text-[9px] text-amber-300 tabular-nums">
+                      {prog.claimed
+                        ? '✓ Done!'
+                        : `${prog.current}/${q.target} (+${q.rewardCoins})`}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Final Leaderboard Podium (Scrollable for up to 16 players) */}
+            <div className="w-full max-h-56 overflow-y-auto flex flex-col gap-1.5 bg-slate-950/75 p-2.5 rounded-xl border border-slate-800">
               {hud.standings.map((entry) => (
                 <div
                   key={entry.id}
@@ -1841,10 +2294,8 @@ export default function App() {
                 <RotateCw size={18} />
                 <span>
                   {roomSession
-                    ? 'NEXT ROUND (SAME ROOM)'
-                    : gameState.status === 'VICTORY'
-                      ? 'PLAY AGAIN'
-                      : 'TRY AGAIN'}
+                    ? `NEXT ROUND${autoNextSec !== null ? ` (${autoNextSec}s)` : ''}`
+                    : `PLAY AGAIN${autoNextSec !== null ? ` (${autoNextSec}s)` : ''}`}
                 </span>
               </button>
 
@@ -1852,6 +2303,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   gameAudio.playCrispClick();
+                  setAutoNextSec(null);
                   if (roomSession) {
                     leaveOnlineRoom();
                   } else {
@@ -1864,6 +2316,31 @@ export default function App() {
             </div>
           </div>
         </MenuOverlay>
+      )}
+      {/* Mobile Landscape Orientation Suggestion (Only on touch devices held in portrait) */}
+      {showTouchControls && isPortrait && !dismissedRotatePrompt && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/92 backdrop-blur-md p-6">
+          <div className="w-full max-w-xs flex flex-col items-center gap-3 rounded-2xl bg-slate-900 border-2 border-sky-400/60 p-5 text-center shadow-2xl">
+            <div className="w-14 h-14 rounded-2xl bg-sky-500/20 border border-sky-300/60 flex items-center justify-center text-sky-300 animate-pulse">
+              <RotateCw size={30} />
+            </div>
+            <h3 className="text-lg font-black text-sky-200">
+              Rotate to Landscape
+            </h3>
+            <p className="text-xs text-slate-300">
+              Snow Bowl Clash plays best in wide landscape mode on mobile!
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                tryLockLandscape();
+                setDismissedRotatePrompt(true);
+              }}
+              className="w-full py-2 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs transition-colors">
+              Play Anyway
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -36,8 +36,8 @@ import {GameState} from './utils/helper';
 import type {GiftPowerKind, MultiplayerClient} from './utils/multiplayerClient';
 import type {HatStyle} from './utils/progression';
 
-const MAX_SNOWBALLS = 48;
-const MAX_PARTICLES = 160;
+const MAX_SNOWBALLS = 120;
+const MAX_PARTICLES = 240;
 const PLAYER_EYE_HEIGHT = 1.05;
 const CAMERA_POS_DAMP = 5.2;
 const CAMERA_LOOK_DAMP = 7.5;
@@ -64,13 +64,22 @@ const _partDummy = new THREE.Object3D();
 const _snowColor = new THREE.Color('#ffffff');
 const _partWhite = new THREE.Color('#f8fafc');
 const _partIce = new THREE.Color('#7dd3fc');
+const _trailColor = new THREE.Color('#ffffff');
 
-const SPAWN_CORNERS: ReadonlyArray<[number, number, number]> = [
-  [0, 0, 15.5],
-  [0, 0, -15.5],
-  [-15.5, 0, 0],
-  [15.5, 0, 0],
-];
+const MAX_ARENA_SLOTS = 16;
+
+// Bit-reversed opposite-pair ordering so 2P, 4P, 8P, and 16P always spawn maximally spread & opposite
+const SPAWN_RING_ORDER = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
+const SPAWN_CORNERS: ReadonlyArray<[number, number, number]> = SPAWN_RING_ORDER.map(
+  (step) => {
+    const ang = (step / MAX_ARENA_SLOTS) * Math.PI * 2;
+    return [
+      +(Math.sin(ang) * 15.5).toFixed(2),
+      0,
+      +(Math.cos(ang) * 15.5).toFixed(2),
+    ] as [number, number, number];
+  },
+);
 
 interface FighterRuntime {
   id: string;
@@ -451,7 +460,9 @@ interface SceneProps {
   playerOutfit?: {color: string; pantsColor: string; hat: HatStyle};
   matchDurationSec?: number;
   arenaId?: ArenaId;
+  playerTrailColor?: string;
   onPlayerKo?: (streak: number) => void;
+  onPlayerHit?: (isKo: boolean, damage: number) => void;
 }
 
 const ONLINE_SLOT_PALETTE = [
@@ -459,6 +470,18 @@ const ONLINE_SLOT_PALETTE = [
   {name: 'Blaze', color: '#dc2626', pantsColor: '#7f1d1d', skinColor: '#f8d0b0'},
   {name: 'Frosty', color: '#16a34a', pantsColor: '#14532d', skinColor: '#f5c7a3'},
   {name: 'Sunny', color: '#ea580c', pantsColor: '#7c2d12', skinColor: '#e8b48c'},
+  {name: 'Glacier', color: '#0891b2', pantsColor: '#164e63', skinColor: '#f8d0b0'},
+  {name: 'Berry', color: '#9333ea', pantsColor: '#581c87', skinColor: '#fcd5b5'},
+  {name: 'Mint', color: '#059669', pantsColor: '#064e3b', skinColor: '#f5c7a3'},
+  {name: 'Ember', color: '#e11d48', pantsColor: '#881337', skinColor: '#e8b48c'},
+  {name: 'Aurora', color: '#7c3aed', pantsColor: '#4c1d95', skinColor: '#fcd5b5'},
+  {name: 'Polar', color: '#0284c7', pantsColor: '#0c4a6e', skinColor: '#f8d0b0'},
+  {name: 'Cocoa', color: '#b45309', pantsColor: '#78350f', skinColor: '#d99e73'},
+  {name: 'Tundra', color: '#4f46e5', pantsColor: '#312e81', skinColor: '#f5c7a3'},
+  {name: 'Flurry', color: '#db2777', pantsColor: '#831843', skinColor: '#fcd5b5'},
+  {name: 'Icicle', color: '#0d9488', pantsColor: '#134e4a', skinColor: '#f8d0b0'},
+  {name: 'Blizzard', color: '#ca8a04', pantsColor: '#713f12', skinColor: '#e8b48c'},
+  {name: 'Summit', color: '#1d4ed8', pantsColor: '#1e3a8a', skinColor: '#f5c7a3'},
 ] as const;
 
 function Scene({
@@ -478,7 +501,9 @@ function Scene({
   playerOutfit,
   matchDurationSec,
   arenaId = 'snow_bowl',
+  playerTrailColor,
   onPlayerKo,
+  onPlayerHit,
 }: SceneProps) {
   const {camera, scene, size} = useThree();
   const arenaMeta = getArenaMeta(arenaId);
@@ -573,15 +598,25 @@ function Scene({
     Record<string, 'idle' | 'walk' | 'run' | 'action'>
   >({});
 
-  // Build competitor specs for the active match count (2, 3, or 4)
+  // Build competitor specs for the active match count (2 up to 16)
   const fighterConfigs = useMemo(() => {
     const pColor = playerOutfit?.color || THEME.playerColor;
     const pPants = playerOutfit?.pantsColor || THEME.playerPants;
     const pHat: HatStyle = playerOutfit?.hat || 'beanie';
-    const botHats: HatStyle[] = ['santa', 'visor', 'tophat'];
+    const botHats: HatStyle[] = ['santa', 'visor', 'tophat', 'beanie'];
     if (isOnline) {
       const snapFighters = multiplayerClient?.latestSnapshot?.fighters ?? [];
-      return ONLINE_SLOT_PALETTE.map((pal, idx) => {
+      const slotCount = Math.max(
+        2,
+        Math.min(
+          MAX_ARENA_SLOTS,
+          snapFighters.length ||
+            multiplayerClient?.session?.maxPlayers ||
+            competitorCount ||
+            MAX_ARENA_SLOTS,
+        ),
+      );
+      return ONLINE_SLOT_PALETTE.slice(0, slotCount).map((pal, idx) => {
         const isLocal = idx === localSlotIndex;
         const sf = snapFighters[idx];
         return {
@@ -626,23 +661,23 @@ function Scene({
         spawnIndex: 0,
       },
     ];
-    const botsToAdd = Math.max(1, Math.min(3, competitorCount - 1));
+    const botsToAdd = Math.max(1, Math.min(MAX_ARENA_SLOTS - 1, competitorCount - 1));
     const personalities: Array<'rusher' | 'strafer' | 'hunter'> = [
       'rusher',
       'strafer',
       'hunter',
     ];
     for (let i = 0; i < botsToAdd; i++) {
-      const b = THEME.botColors[i];
+      const pal = ONLINE_SLOT_PALETTE[(i + 1) % ONLINE_SLOT_PALETTE.length];
       list.push({
-        id: b.id,
-        name: b.name,
+        id: `bot-${i + 1}`,
+        name: pal.name,
         isPlayer: false,
-        color: b.color,
-        pantsColor: b.pants,
-        skinColor: b.skin,
+        color: pal.color,
+        pantsColor: pal.pantsColor,
+        skinColor: pal.skinColor,
         hat: botHats[i % botHats.length],
-        personality: personalities[i],
+        personality: personalities[i % personalities.length],
         spawnIndex: i + 1,
       });
     }
@@ -748,6 +783,7 @@ function Scene({
     return {x: 0, z: 0};
   }, [arenaRadius, arenaId]);
 
+  const enemyArrowRef = useRef<THREE.Group>(null);
   const pickupsRef = useRef<PickupRuntime[]>(
     DROP_SLOT_IDS.map((id, idx) => {
       const angle = (idx * Math.PI * 2) / 3 + 0.6;
@@ -1174,6 +1210,7 @@ function Scene({
             const target = fighters[ev.targetSlot];
             if (attacker?.isPlayer) {
               gameAudio.playCoinPickup();
+              onPlayerHit?.(Boolean(ev.knockedOut), ev.damage ?? (ev.isMega ? 45 : 25));
               clk.shakeTimer = ev.isMega ? 0.2 : 0.12;
               clk.shakeMag = ev.isMega ? 0.24 : 0.12;
             }
@@ -1390,7 +1427,7 @@ function Scene({
       }
 
       const distPull =
-        aspect < 1 ? 0.72 : size.width < 820 ? 0.8 : 1;
+        aspect < 1 ? 1.28 : size.width < 820 ? 1.18 : 1;
       const cX = getConfig('cameraX');
       const cZ = getConfig('cameraZ') * distPull;
       _camDesired.set(
@@ -2074,6 +2111,7 @@ function Scene({
               attacker.hits += 1;
               if (attacker.isPlayer) {
                 gameAudio.playCoinPickup();
+                onPlayerHit?.(target.hp <= 0, effDmg);
                 clk.shakeTimer = sb.isMega ? 0.2 : 0.12;
                 clk.shakeMag = sb.isMega ? 0.24 : 0.12;
               }
@@ -2154,7 +2192,17 @@ function Scene({
           _instDummy.scale.setScalar(sb.isMega ? 0.36 : 0.19);
           _instDummy.updateMatrix();
           sbMesh.setMatrixAt(i, _instDummy.matrix);
-          sbMesh.setColorAt(i, sb.isMega ? _partIce : _snowColor);
+          const isPlayerBall = sb.ownerId === player.id;
+          if (isPlayerBall && playerTrailColor && playerTrailColor !== '#e0f2fe') {
+            if (playerTrailColor === '#ec4899') {
+              _trailColor.setHSL((state.clock.elapsedTime * 1.4 + i * 0.1) % 1, 0.9, 0.6);
+            } else {
+              _trailColor.set(playerTrailColor);
+            }
+            sbMesh.setColorAt(i, _trailColor);
+          } else {
+            sbMesh.setColorAt(i, sb.isMega ? _partIce : _snowColor);
+          }
         }
         if (shMesh) {
           _shadowDummy.position.set(sb.x, 0.03, sb.z);
@@ -2213,9 +2261,41 @@ function Scene({
       if (partMesh.instanceColor) partMesh.instanceColor.needsUpdate = true;
     }
 
+    // 7b. Nearest-Enemy Directional Arrow around Player's Feet
+    const arrowGrp = enemyArrowRef.current;
+    if (arrowGrp) {
+      let nearestEnemy: FighterRuntime | null = null;
+      let nearestDistSq = Infinity;
+      for (let j = 0; j < fighters.length; j++) {
+        const cand = fighters[j];
+        if (cand.id === player.id || !cand.active) continue;
+        const dx = cand.pos.x - player.pos.x;
+        const dz = cand.pos.z - player.pos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < nearestDistSq) {
+          nearestDistSq = dSq;
+          nearestEnemy = cand;
+        }
+      }
+      if (nearestEnemy && nearestDistSq > 1.0) {
+        const dx = nearestEnemy.pos.x - player.pos.x;
+        const dz = nearestEnemy.pos.z - player.pos.z;
+        const yaw = Math.atan2(dx, dz);
+        arrowGrp.visible = true;
+        arrowGrp.position.set(
+          player.pos.x,
+          player.pos.y + 0.22 + Math.sin(elapsed * 6) * 0.04,
+          player.pos.z,
+        );
+        arrowGrp.rotation.y = yaw;
+      } else {
+        arrowGrp.visible = false;
+      }
+    }
+
     // 8. Third-Person Follow Camera + Smooth Damped Follow
     const distPull =
-      aspect < 1 ? 0.72 : size.width < 820 ? 0.8 : 1;
+      aspect < 1 ? 1.28 : size.width < 820 ? 1.18 : 1;
     const cX = getConfig('cameraX');
     const cZ = getConfig('cameraZ') * distPull;
     _camDesired.set(
@@ -2270,6 +2350,29 @@ function Scene({
     <group>
       <fog attach="fog" args={[arenaMeta.skyColor, 48, 125]} />
       <SnowBowlEnvironment paused={isPaused} arenaId={arenaId} />
+
+      {/* Nearest-Enemy Directional Pointer Arrow orbiting the Local Player */}
+      <group ref={enemyArrowRef} visible={false}>
+        {/* Pointed glowing red/amber arrow tip pointing along +Z */}
+        <mesh position={[0, 0, 1.45]} rotation={[Math.PI / 2, 0, 0]}>
+          <coneGeometry args={[0.24, 0.52, 4]} />
+          <meshStandardMaterial
+            color="#fbbf24"
+            emissive="#ef4444"
+            emissiveIntensity={1.4}
+            roughness={0.25}
+          />
+        </mesh>
+        {/* Crisp arrow tail */}
+        <mesh position={[0, 0, 1.12]}>
+          <boxGeometry args={[0.14, 0.08, 0.3]} />
+          <meshStandardMaterial
+            color="#ef4444"
+            emissive="#dc2626"
+            emissiveIntensity={1.2}
+          />
+        </mesh>
+      </group>
 
       {/* Competitors (Player + 1 to 3 AI rivals) */}
       {fighterConfigs.map((cfg) => (
@@ -2633,7 +2736,9 @@ export function Game({
   playerOutfit,
   matchDurationSec,
   arenaId = 'snow_bowl',
+  playerTrailColor,
   onPlayerKo,
+  onPlayerHit,
 }: {
   gameState: GameState;
   setGameState: React.Dispatch<React.SetStateAction<GameState>>;
@@ -2652,7 +2757,9 @@ export function Game({
   playerOutfit?: {color: string; pantsColor: string; hat: HatStyle};
   matchDurationSec?: number;
   arenaId?: ArenaId;
+  playerTrailColor?: string;
   onPlayerKo?: (streak: number) => void;
+  onPlayerHit?: (isKo: boolean, damage: number) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useInput(containerRef, {enabled: true, externalInputRef});
@@ -2723,14 +2830,22 @@ export function Game({
               <CameraSetup />
 
               <ambientLight
-                color={getConfig('ambientColor')}
-                intensity={getConfig('ambientIntensity')}
+                color={arenaId === 'aurora_night' ? '#818cf8' : getConfig('ambientColor')}
+                intensity={
+                  getConfig('ambientIntensity') *
+                  (getArenaMeta(arenaId).ambientBoost ?? 1)
+                }
               />
               <SunLight />
               <hemisphereLight
-                color={getConfig('hemiSkyColor')}
-                groundColor={getConfig('hemiGroundColor')}
-                intensity={getConfig('hemiIntensity')}
+                color={arenaId === 'aurora_night' ? '#38bdf8' : getConfig('hemiSkyColor')}
+                groundColor={
+                  arenaId === 'aurora_night' ? '#0f172a' : getConfig('hemiGroundColor')
+                }
+                intensity={
+                  getConfig('hemiIntensity') *
+                  (getArenaMeta(arenaId).ambientBoost ?? 1)
+                }
               />
 
               <Physics
@@ -2755,7 +2870,9 @@ export function Game({
                   playerOutfit={playerOutfit}
                   matchDurationSec={matchDurationSec}
                   arenaId={arenaId}
+                  playerTrailColor={playerTrailColor}
                   onPlayerKo={onPlayerKo}
+                  onPlayerHit={onPlayerHit}
                 />
               </Physics>
 
