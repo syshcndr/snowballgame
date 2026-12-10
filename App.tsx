@@ -638,6 +638,7 @@ export default function App() {
           if (result.kind === 'timeout') {
             client.disconnect();
             prewarmMultiplayerServer();
+            setCompetitorCount(Math.min(3, selectedPlayersCount));
             setMpToast('INSTANT MATCH! Server warming up for next round');
             window.setTimeout(() => setMpToast(null), 3000);
             initGame();
@@ -669,9 +670,10 @@ export default function App() {
         }));
       } catch (err) {
         if (mode === 'quick_join') {
-          // Seamless fallback into instant playable match on Quick Play error
+          // Seamless fallback into instant playable match with 2 CPU bots
           prewarmMultiplayerServer();
-          setMpToast('INSTANT MATCH! Playing with arena bots');
+          setCompetitorCount(Math.min(3, selectedPlayersCount));
+          setMpToast('INSTANT MATCH! Playing with 2 arena bots');
           window.setTimeout(() => setMpToast(null), 2800);
           initGame();
         } else {

@@ -4,6 +4,7 @@ import {WebSocketServer} from 'ws';
 const PORT = Number(process.env.PORT || 8080);
 
 const MAX_SLOTS = 16;
+const MAX_PUBLIC_BOTS = 2;
 const ARENA_RADIUS = 23;
 const MATCH_DURATION_SEC = 300;
 const SNOWBALL_SPEED = 20;
@@ -233,6 +234,28 @@ function clampMaxPlayers(raw, fallback = MAX_SLOTS) {
   return Math.max(2, Math.min(MAX_SLOTS, Math.round(n)));
 }
 
+function syncPublicBots(room) {
+  if (room.isPrivate) {
+    for (const f of room.fighters) {
+      if (f.isBot) f.active = false;
+    }
+    return;
+  }
+  let activeBots = 0;
+  for (const f of room.fighters) {
+    if (!f.isBot) {
+      f.active = true;
+      continue;
+    }
+    if (activeBots < MAX_PUBLIC_BOTS) {
+      f.active = true;
+      activeBots++;
+    } else {
+      f.active = false;
+    }
+  }
+}
+
 function createRoom(
   roomId,
   isPrivate,
@@ -258,11 +281,12 @@ function createRoom(
     timeLeft: matchDurationSec,
     stormRadius: ARENA_RADIUS,
     fighters: Array.from({length: slotCap}, (_, i) =>
-      createFighterSlot(i, !priv),
+      createFighterSlot(i, false),
     ),
     snowballs: [],
     pickups: createInitialDrops(cleanArena),
   };
+  syncPublicBots(room);
   rooms.set(roomId, room);
   return room;
 }
@@ -761,10 +785,11 @@ function serializeFighters(room) {
 function assignPlayerToRoom(ws, clientId, room, playerName, outfit) {
   const freeSlot = room.fighters.find((f) => f.isBot);
   if (!freeSlot) {
+    const cap = room.maxPlayers || MAX_SLOTS;
     sendJson(ws, {
       type: 'error',
       code: 'ROOM_FULL',
-      message: `Room ${room.id} is full (4/4 players).`,
+      message: `Room ${room.id} is full (${cap}/${cap} players).`,
     });
     return null;
   }
@@ -795,6 +820,7 @@ function assignPlayerToRoom(ws, clientId, room, playerName, outfit) {
   freeSlot.streak = 0;
   resetFighterToSpawn(freeSlot, true);
   room.emptySince = null;
+  syncPublicBots(room);
 
   // When a 2nd friend joins a private room, trigger a brief 3-2-1 countdown
   if (
@@ -843,7 +869,7 @@ function removePlayerFromRoom(room, slotIndex) {
   const pal = SLOT_PALETTE[slotIndex];
   const leftName = f.name;
   f.isBot = true;
-  f.active = !room.isPrivate;
+  f.active = false;
   f.clientId = null;
   f.ws = null;
   f.name = pal.botName;
@@ -851,6 +877,7 @@ function removePlayerFromRoom(room, slotIndex) {
   f.hits = 0;
   f.knockdowns = 0;
   resetFighterToSpawn(f, true);
+  syncPublicBots(room);
 
   const humans = getHumanCount(room);
   if (humans === 0) {
