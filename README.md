@@ -2,11 +2,11 @@
 
 ![Snow Bowl Clash](covers/cover-landscape-1920x1080.jpg)
 
-[![Live Demo](https://img.shields.io/static/v1?label=Play%20Live&message=snowball.suyashchandra.com&color=0284c7&style=for-the-badge)](https://snowball.suyashchandra.com)
-[![React](https://img.shields.io/static/v1?label=React&message=18&color=61DAFB&style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
-[![Three.js](https://img.shields.io/static/v1?label=Three.js&message=R3F%20%26%20Rapier&color=000000&style=for-the-badge&logo=threedotjs&logoColor=white)](https://threejs.org/)
-[![TypeScript](https://img.shields.io/static/v1?label=TypeScript&message=5.6&color=3178C6&style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Node.js](https://img.shields.io/static/v1?label=Multiplayer&message=Node.js%20%26%20WS&color=339933&style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![Live Demo](docs/badges/live-demo.svg)](https://snowball.suyashchandra.com)
+[![React](docs/badges/react.svg)](https://react.dev/)
+[![Three.js](docs/badges/threejs.svg)](https://threejs.org/)
+[![TypeScript](docs/badges/typescript.svg)](https://www.typescriptlang.org/)
+[![Node.js](docs/badges/nodejs.svg)](https://nodejs.org/)
 
 **Snow Bowl Clash** is a fast-paced 3D arena snowball brawler built with **React Three Fiber**, **Rapier 3D physics**, and an authoritative **Node.js WebSocket** multiplayer server. Battle up to **16 players per room** across 6 stylized winter arenas, dodge shrinking blizzard storms, grab parachute power-ups, and unlock custom outfits, headgear, and snowball trails.
 
