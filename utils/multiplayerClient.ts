@@ -135,7 +135,12 @@ export function getDefaultWsUrl(): string {
   const configured = (import.meta as unknown as {env?: Record<string, string>})
     .env?.VITE_WS_URL;
   if (configured && configured.trim().length > 0) {
-    return configured.trim();
+    const trimmed = configured.trim();
+    if (trimmed.startsWith('/') && typeof window !== 'undefined') {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${protocol}//${window.location.host}${trimmed}`;
+    }
+    return trimmed;
   }
   if (typeof window !== 'undefined') {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';

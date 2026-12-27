@@ -1,0 +1,48 @@
+services:
+  snowball-server:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    container_name: snowball-server
+    restart: unless-stopped
+    environment:
+      - PORT=8080
+      - NODE_ENV=production
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    mem_limit: 256m
+    networks:
+      - snowball-net
+
+  snowball-web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      args:
+        VITE_WS_URL: ${VITE_WS_URL:-/ws}
+    container_name: snowball-web
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:${APP_PORT:-8085}:80"
+    depends_on:
+      snowball-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    mem_limit: 128m
+    networks:
+      - snowball-net
+
+networks:
+  snowball-net:
+    driver: bridge

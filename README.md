@@ -95,6 +95,10 @@ snowballgame/
 │   └── index.mjs                # Authoritative multiplayer WebSocket + /health server
 ├── public/music/                # Background soundtrack
 ├── covers/                      # Promo artwork and preview videos
+├── compose.yaml                 # Docker Compose stack (web + multiplayer server)
+├── Dockerfile.web               # Multi-stage Vite build -> Nginx static + WS proxy
+├── Dockerfile.server            # Minimal Node.js Alpine WebSocket server image
+├── nginx.conf                   # SPA serving, gzip, caching & /ws reverse proxy
 ├── vite.config.ts               # Vite build & manual chunk splitting
 └── render.yaml                  # Render.com service blueprint for the WS server
 ```
@@ -145,9 +149,17 @@ npm run preview
 
 ## 🐳 Self-Hosting & Production Deployment
 
-The application builds cleanly into two lightweight containers (zero database required):
-1. **Web container (`nginx:alpine`)**: Serves the compiled `dist/` bundle with gzip compression + `immutable` asset caching, and reverse-proxies `/ws` (WebSocket upgrade) and `/health` to the backend container.
-2. **Server container (`node:22-alpine`)**: Runs `node server/index.mjs` with only the `ws` production dependency (~20–25 MiB RAM).
+The repository includes a ready-to-run Docker Compose stack (zero database required):
+
+```bash
+git clone https://github.com/syshcndr/snowballgame.git
+cd snowballgame
+docker compose up -d --build
+```
+
+The game will be live on `http://localhost:8085` (override with `APP_PORT=<port>` in `.env`), with both static assets and multiplayer WebSockets (`/ws`) served from the same origin:
+1. **`snowball-web` (`nginx:1.27-alpine`)**: Serves the compiled `dist/` bundle with gzip + immutable asset caching, and reverse-proxies `/ws` (WebSocket upgrade) and `/health` to `snowball-server`.
+2. **`snowball-server` (`node:22-alpine`)**: Runs `node server/index.mjs` as non-root `node` with only the `ws` production dependency (~20–25 MiB RAM).
 
 Alternatively, the multiplayer backend alone can be deployed to Render using the included [`render.yaml`](render.yaml) blueprint.
 
