@@ -1,5 +1,6 @@
 services:
   snowball-server:
+    image: ghcr.io/syshcndr/snowballgame-server:${IMAGE_TAG:-prod}
     build:
       context: .
       dockerfile: Dockerfile.server
@@ -21,6 +22,7 @@ services:
       - snowball-net
 
   snowball-web:
+    image: ghcr.io/syshcndr/snowballgame-web:${IMAGE_TAG:-prod}
     build:
       context: .
       dockerfile: Dockerfile.web
